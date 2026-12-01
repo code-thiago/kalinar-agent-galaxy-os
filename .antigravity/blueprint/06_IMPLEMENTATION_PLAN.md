@@ -122,3 +122,33 @@ flowchart LR
 - **Ordens 1-3:** Purga de telemetria sintética (`STANDBY_READY`), `LlmDiscoveryService` (800ms probe) e `LlmCredentialVault` (`safeStorage`).
 - **Ordens 4-6:** `LlmOnboardingModal`, `LlmProvidersPanel`, Visão B Grid 3 Zonas e `SidebarMiniCli` híbrida.
 - **Ordens 7-8:** Controles Soberanos de 1 Clique, Leitor Real de Notas Markdown (`kalinar:read_second_brain_note`), Blueprint Sync e Release `.exe` `v2.2.0`.
+
+---
+
+## v3.0.0 Synchronization Traceability (`Kalinar` <-> `sky-forge` <-> `second-brain`)
+
+### Canonical 3-System Separation Contract
+
+```text
+1. second-brain (Knowledge & Governance Vault)
+   - Path: C:\Users\thiag\OneDrive\Documentos\Developer\second brain
+   - Owns: Obsidian notes, ADRs, 7 Canonical Agent Hubs (05_AGENTS/), Skills.
+2. sky-forge (Headless Vendor-Agnostic Software Factory)
+   - Path: C:\Dev\sky-forge | Repo: code-thiago/sky-forge | Service: SkyForgeSwarmDaemon
+   - Owns: Hexagonal Ports (StateStorePort, TaskSourcePort, WorkspacePort, CollectorPort),
+           Git Worktree Build Lane (400-line cap, WIP-PARTIAL, root-cause-hash, Draft PR),
+           Super-Review Gate (review_findings R1..Rn, Over-Engineering non-blocking rule,
+           Adversarial Truth-Check MIN >= 70, SHA-pinned Merge Gate), Audit Telemetry Ledger.
+3. Kalinar (Sovereign Control Plane UI)
+   - Owns: LLM model connections (Argon/Claude/Gemini), command dispatch, real-time notifications,
+           agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit,
+           and token/cost analytics read from sky-forge StateStorePort.
+```
+
+### Cross-Document Synchronization Matrix
+
+| System Pillar | Owning Path / Repo | Blueprint & Vault Coverage |
+| :--- | :--- | :--- |
+| `second-brain` | `C:\Users\thiag\OneDrive\Documentos\Developer\second brain` | `00_INDEX.md`, `01_PROJETOS/01_PROJETOS_INDEX.md`, `01_PROJETOS/Sky-Forge-Software-Factory.md` |
+| `sky-forge` | `C:\Dev\sky-forge` (`code-thiago/sky-forge`, `SkyForgeSwarmDaemon`) | `01_PRD.md`, `02_TRD.md`, `03_APP_FLOW.md`, `05_BACKEND_SCHEMA.md`, `Sky-Forge-Software-Factory.md` |
+| `Kalinar` | `C:\Kalinar\.antigravity\blueprint\` | `01_PRD.md`, `02_TRD.md`, `03_APP_FLOW.md`, `05_BACKEND_SCHEMA.md`, `06_IMPLEMENTATION_PLAN.md` |

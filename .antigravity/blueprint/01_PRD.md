@@ -118,3 +118,30 @@ Unlike conventional chat wrappers or fragmented web dashboards, KALINAR unifies 
 - **Ground-Truth STANDBY_READY:** Zero telemetria sintética na inicialização; contadores reais de agentes e notas SQLite.
 - **Visão B Grid 3 Zonas & Mini-CLI Híbrida:** Sidebar esquerda (`AGENTS`, `SECOND_BRAIN`, `LLM_HUB`, `FIREWALL`), Viewport 3D central e Inspetor Direito (`paddingTop: 40px`).
 - **Controles Soberanos de 1 Clique & Leitor Real RAG:** Hot-swap de modelo, injeção de nota RAG, gate `[ APROVAR ]` / `[ REVERTER ]` e leitor Markdown via `kalinar:read_second_brain_note`.
+
+---
+
+## v3.0.0 Architectural Boundary Synchronization (`Kalinar` <-> `sky-forge` <-> `second-brain`)
+
+### Canonical 3-System Separation Contract
+
+```text
+1. second-brain (Knowledge & Governance Vault)
+   - Path: C:\Users\thiag\OneDrive\Documentos\Developer\second brain
+   - Owns: Obsidian notes, ADRs, 7 Canonical Agent Hubs (05_AGENTS/), Skills.
+2. sky-forge (Headless Vendor-Agnostic Software Factory)
+   - Path: C:\Dev\sky-forge | Repo: code-thiago/sky-forge | Service: SkyForgeSwarmDaemon
+   - Owns: Hexagonal Ports (StateStorePort, TaskSourcePort, WorkspacePort, CollectorPort),
+           Git Worktree Build Lane (400-line cap, WIP-PARTIAL, root-cause-hash, Draft PR),
+           Super-Review Gate (review_findings R1..Rn, Over-Engineering non-blocking rule,
+           Adversarial Truth-Check MIN >= 70, SHA-pinned Merge Gate), Audit Telemetry Ledger.
+3. Kalinar (Sovereign Control Plane UI)
+   - Owns: LLM model connections (Argon/Claude/Gemini), command dispatch, real-time notifications,
+           agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit,
+           and token/cost analytics read from sky-forge StateStorePort.
+```
+
+### Product Boundary Invariants
+* **Control Plane Sovereignty:** `Kalinar` is strictly the Sovereign Control Plane UI. It does not own headless software-factory orchestration, worktree build lanes, or review-gate state mutations.
+* **Headless Factory Delegation:** Autonomous build execution, Git worktree isolation, Super-Review gating, and audit ledger persistence are delegated to `sky-forge` (`SkyForgeSwarmDaemon`).
+* **Knowledge & Agent Governance:** Canonical ADRs, Obsidian project notes, skills, and the 7 agent hub definitions (`05_AGENTS/`) remain anchored in `second-brain`.

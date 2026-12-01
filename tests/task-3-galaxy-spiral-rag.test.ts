@@ -254,18 +254,15 @@ describe('Task 3: 50k Logarithmic Spiral Galaxy, 7-Agent Orbits & Gravitational 
       }
     });
 
-    it('verifies radial-gradient instance shader and logarithmic spiral math in KalinarGalaxyCanvas', () => {
+    it('verifies clean Spatial Octree LOD and orbital markers without scattered 50k starfield in KalinarGalaxyCanvas', () => {
       const canvasPath = path.resolve(process.cwd(), 'src/components/galaxy/KalinarGalaxyCanvas.tsx');
       const content = fs.readFileSync(canvasPath, 'utf-8');
 
-      // 50,000 nodes verification
-      expect(content).toContain('nodeCount = 50000');
+      // Zero scattered AXON 50k starfield dust
+      expect(content).not.toContain('nodeCount = 50000');
       // Spatial Octree LOD verification
       expect(content).toContain('SpatialOctreeLOD');
       expect(content).toContain('octreeLOD.evaluateLOD');
-      // Circular radial-gradient shader verification
-      expect(content).toContain('smoothstep(0.12, 0.0, dist)');
-      expect(content).toContain('smoothstep(0.5, 0.0, dist)');
       // Amber artifact satellite
       expect(content).toContain('0xfbbf24');
       // Magenta second brain nodes

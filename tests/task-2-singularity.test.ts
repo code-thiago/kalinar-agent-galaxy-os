@@ -32,21 +32,24 @@ describe('TASK 2 SELF-AUDIT: KALINAR SINGULARITY CORE & 50K INSTANCED GALAXY', (
     instancedMesh.dispose();
   });
 
-  it('initializes Singularity Core with 65,536 accretion particles and event horizon', () => {
+  it('initializes clean Singularity Core (Event Horizon + #AA88FF Photon Ring) with zero scattered background dust', () => {
     const core = new KalinarSingularityCore({
       coreRadius: 54,
-      particleCount: 65536,
-      innerDiskRadius: 72,
-      outerDiskRadius: 360,
     });
 
-    expect(core.group.children.length).toBe(3); // Core Sphere, Photon Ring, Accretion Particles
+    expect(core.group.children.length).toBe(2); // Core Sphere + Voice-Reactive Photon Ring
 
     // Update with voice waveform pulse
     core.update(1.5, 1.25, null, false);
 
     // Proper disposal test
     expect(() => core.dispose()).not.toThrow();
+
+    const canvasCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/galaxy/KalinarGalaxyCanvas.tsx'),
+      'utf-8'
+    );
+    expect(canvasCode).not.toContain('nodeCount = 50000');
   });
 
   it('simulates Gravitational RAG Ingestion and Relativistic Pulse Beam', () => {

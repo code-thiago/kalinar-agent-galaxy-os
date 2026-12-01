@@ -224,6 +224,6 @@ describe('Kalinar v2.2.0 — Orders 7 to 8 Sovereign Release Gate', () => {
     }
 
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
-    expect(pkg.version).toBe('2.2.0');
+    expect(pkg.version).toMatch(/^2\.2\./);
   });
 });

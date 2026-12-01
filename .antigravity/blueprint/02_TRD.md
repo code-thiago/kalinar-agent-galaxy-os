@@ -207,3 +207,30 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 - **Canal `kalinar:read_second_brain_note`:** Validação obrigatória via `sanitizeWorkspaceFilePath` (bloqueio `PATH_TRAVERSAL_BLOCKED`), leitura prioritária em `cortex_note_cache` (SQLite READONLY) e fallback estrito dentro da raiz `vaultRoot`.
 - **Stores Zustand:** `VisionBWorkspaceSlice` e `SovereignControlsSlice` com `openSecondBrainNoteReader`, `openAgentDiffInspector`, `executeDiffGateDecision`, `hotSwapAgentModel` e `injectNoteIntoAgentContext`.
 - **Empacotamento Desktop:** `package.json` `version: "2.2.0"`, build Vite + Electron TypeScript e empacotador `electron-builder --win` (`dist-desktop/`).
+
+---
+
+## v3.0.0 Technical Boundary Synchronization (`Kalinar` Control Plane <-> `sky-forge` Software Factory)
+
+### Canonical 3-System Separation Contract
+
+```text
+1. second-brain (Knowledge & Governance Vault)
+   - Path: C:\Users\thiag\OneDrive\Documentos\Developer\second brain
+   - Owns: Obsidian notes, ADRs, 7 Canonical Agent Hubs (05_AGENTS/), Skills.
+2. sky-forge (Headless Vendor-Agnostic Software Factory)
+   - Path: C:\Dev\sky-forge | Repo: code-thiago/sky-forge | Service: SkyForgeSwarmDaemon
+   - Owns: Hexagonal Ports (StateStorePort, TaskSourcePort, WorkspacePort, CollectorPort),
+           Git Worktree Build Lane (400-line cap, WIP-PARTIAL, root-cause-hash, Draft PR),
+           Super-Review Gate (review_findings R1..Rn, Over-Engineering non-blocking rule,
+           Adversarial Truth-Check MIN >= 70, SHA-pinned Merge Gate), Audit Telemetry Ledger.
+3. Kalinar (Sovereign Control Plane UI)
+   - Owns: LLM model connections (Argon/Claude/Gemini), command dispatch, real-time notifications,
+           agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit,
+           and token/cost analytics read from sky-forge StateStorePort.
+```
+
+### Technical Architecture Alignment
+* **Daemon Cutover (`kalinar-daemon` -> `sky-forge`):** The legacy `C:\Dev\kalinar-daemon` runtime is superseded by `sky-forge` (`C:\Dev\sky-forge`, Windows service `SkyForgeSwarmDaemon`).
+* **Hexagonal Ports Ownership (`sky-forge`):** `sky-forge` encapsulates all vendor-agnostic execution behind four hexagonal ports: `StateStorePort`, `TaskSourcePort`, `WorkspacePort`, and `CollectorPort`.
+* **Read-Only Control Plane Integration (`Kalinar`):** `Kalinar` reads agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit records, and token/cost analytics from `sky-forge` `StateStorePort` (`SQLITE_OPEN_READONLY` on `data/sky-forge-state.db`), while managing LLM model connections (`Argon`, `Claude`, `Gemini`), command dispatch, and real-time notifications.

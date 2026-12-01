@@ -415,3 +415,29 @@ export const CortexNoteCacheRecordSchema = z.object({
 
 - **Cofre BYOK (`userData/llm-vault.enc`):** Criptografia OS-bound via `safeStorage.encryptString` (DPAPI/Keychain/Libsecret), armazenando apenas `providerId`, `label`, `models` e `ciphertextBase64`. Zero chaves em plaintext no SQLite ou logs.
 - **Leitura RAG (`cortex_note_cache`):** `handleReadSecondBrainNote` consulta `querySecondBrainShadowCache` em modo READONLY antes de acessar arquivos `.md` dentro de `vaultRoot`.
+
+---
+
+## v3.0.0 Schema & Port Boundary Synchronization (`Kalinar` <-> `sky-forge`)
+
+### Canonical 3-System Separation Contract
+
+```text
+1. second-brain (Knowledge & Governance Vault)
+   - Path: C:\Users\thiag\OneDrive\Documentos\Developer\second brain
+   - Owns: Obsidian notes, ADRs, 7 Canonical Agent Hubs (05_AGENTS/), Skills.
+2. sky-forge (Headless Vendor-Agnostic Software Factory)
+   - Path: C:\Dev\sky-forge | Repo: code-thiago/sky-forge | Service: SkyForgeSwarmDaemon
+   - Owns: Hexagonal Ports (StateStorePort, TaskSourcePort, WorkspacePort, CollectorPort),
+           Git Worktree Build Lane (400-line cap, WIP-PARTIAL, root-cause-hash, Draft PR),
+           Super-Review Gate (review_findings R1..Rn, Over-Engineering non-blocking rule,
+           Adversarial Truth-Check MIN >= 70, SHA-pinned Merge Gate), Audit Telemetry Ledger.
+3. Kalinar (Sovereign Control Plane UI)
+   - Owns: LLM model connections (Argon/Claude/Gemini), command dispatch, real-time notifications,
+           agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit,
+           and token/cost analytics read from sky-forge StateStorePort.
+```
+
+### Persistence & Port Ownership
+* **Single-Writer Factory Ledger (`sky-forge`):** `SkyForgeSwarmDaemon` (`C:\Dev\sky-forge`) is the sole `READWRITE` owner of `StateStorePort` (`data/sky-forge-state.db` in SQLite WAL mode), persisting the Audit Telemetry Ledger, `review_findings` (`R1..Rn`), Git Worktree Build Lane states (`400-line cap`, `WIP-PARTIAL`, `root-cause-hash`, `Draft PR`), and Super-Review Gate outcomes (Over-Engineering non-blocking rule, Adversarial Truth-Check `MIN >= 70`, SHA-pinned Merge Gate).
+* **Read-Only Control Plane Queries (`Kalinar`):** `Kalinar` queries `sky-forge` `StateStorePort` in `READONLY` mode to render agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit logs, and token/cost analytics.

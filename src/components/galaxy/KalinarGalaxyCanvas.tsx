@@ -333,12 +333,9 @@ export function KalinarGalaxyCanvas() {
       decayRate: 0.985,
     });
 
-    // 4. Central Black Hole Singularity Core (262,144 particles)
+    // 4. Central Black Hole Singularity Core (Clean Event Horizon + Fresnel Photon Ring)
     const singularityCore = new KalinarSingularityCore({
       coreRadius: 54,
-      particleCount: 262144,
-      innerDiskRadius: 72,
-      outerDiskRadius: 360,
     });
     scene.add(singularityCore.group);
 
@@ -346,181 +343,16 @@ export function KalinarGalaxyCanvas() {
     const beamsLayer = new GravitationalBeamsLayer();
     scene.add(beamsLayer.group);
 
-    // 6. 50,000-Node Logarithmic Spiral Galaxy (InstancedMesh + Circular Radial-Gradient Shaders)
-    const nodeCount = 50000;
-    const starGeometry = new THREE.PlaneGeometry(1.6, 1.6);
-
-    const starMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: `
-        attribute vec3 instanceColor;
-        varying vec3 vColor;
-        varying vec2 vUv;
-        varying float vViewDist;
-
-        void main() {
-          vUv = uv;
-          vColor = instanceColor;
-
-          // Transform instance origin to view space
-          vec4 instancePos = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-          vec4 mvPosition = modelViewMatrix * instancePos;
-          
-          // Spherical billboard quad facing camera
-          mvPosition.xy += position.xy;
-          vViewDist = -mvPosition.z;
-
-          gl_Position = projectionMatrix * mvPosition;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vColor;
-        varying vec2 vUv;
-        varying float vViewDist;
-
-        void main() {
-          vec2 coord = vUv - vec2(0.5);
-          float dist = length(coord);
-          if (dist > 0.5) discard;
-
-          // Crisp circular radial gradient with bright pinpoint core
-          float core = smoothstep(0.12, 0.0, dist);
-          float halo = smoothstep(0.5, 0.0, dist);
-          float alpha = halo * 0.75 + core * 0.65;
-
-          // Distance attenuation: distant stars remain crisp cosmic pinpoints
-          float distFactor = clamp(1300.0 / max(vViewDist, 100.0), 0.45, 1.9);
-          vec3 finalColor = mix(vColor, vec3(1.0), core * 0.75) * distFactor;
-
-          gl_FragColor = vec4(finalColor, alpha);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+    // 6. Clean Spatial Octree LOD over Agent Orbits (zero scattered AXON background dust)
+    const octreeLOD = new SpatialOctreeLOD({ maxDepth: 4, maxPerLeaf: 64 });
+    const swarmPositions = new Float32Array(CANONICAL_SWARM_CONFIGS.length * 3);
+    const swarmDomains = CANONICAL_SWARM_CONFIGS.map((cfg, idx) => {
+      swarmPositions[idx * 3 + 0] = Math.cos(cfg.orbitPhase) * cfg.orbitRadius;
+      swarmPositions[idx * 3 + 1] = 0;
+      swarmPositions[idx * 3 + 2] = Math.sin(cfg.orbitPhase) * cfg.orbitRadius;
+      return '05_AGENTS';
     });
-
-    const instancedMesh = new THREE.InstancedMesh(starGeometry, starMaterial, nodeCount);
-    const dummy = new THREE.Object3D();
-    const nodeColor = new THREE.Color();
-
-    // 5 Domains color mapping for the 5 logarithmic spiral arms:
-    // 0: 01_PROJETOS (Arc Cyan)
-    // 1: 02_PADROES_E_DECISOES (Electric Violet)
-    // 2: 03_PREFERENCIAS (Platinum White)
-    // 3: 04_STACK_E_SKILLS (Event Horizon Lavender)
-    // 4: 05_AGENTS (Cosmic Neon Cyan)
-    const domainNames = [
-      '01_PROJETOS',
-      '02_PADROES_E_DECISOES',
-      '03_PREFERENCIAS',
-      '04_STACK_E_SKILLS',
-      '05_AGENTS',
-    ];
-
-    const domainColors = [
-      new THREE.Color(0x00f0ff), // 01_PROJETOS
-      new THREE.Color(0x8b5cf6), // 02_PADROES_E_DECISOES
-      new THREE.Color(0xe2e8f0), // 03_PREFERENCIAS
-      new THREE.Color(0xaa88ff), // 04_STACK_E_SKILLS
-      new THREE.Color(0x00f0ff), // 05_AGENTS
-    ];
-
-    const starPositionsArray = new Float32Array(nodeCount * 3);
-    const starDomainsArray: string[] = new Array(nodeCount);
-
-    const aLog = 130;
-    const bLog = 0.135;
-    const armStarsCount = 40000;
-
-    // 6.1 Populate 5 Logarithmic Spiral Arms (40,000 stars)
-    for (let i = 0; i < armStarsCount; i++) {
-      const arm = i % 5;
-      const armFraction = Math.floor(i / 5) / (armStarsCount / 5);
-      // Power distribution: denser inner arms transitioning smoothly to outer rim
-      const u = Math.pow(armFraction, 1.25);
-      const thetaBase = (arm * Math.PI * 2) / 5;
-      const windingAngle = u * (3.4 * Math.PI * 2);
-      const theta = thetaBase + windingAngle;
-
-      const baseRadius = aLog * Math.exp(bLog * (windingAngle * 0.45));
-      const radius = Math.min(2750, Math.max(140, baseRadius));
-
-      // Gaussian dispersion across spiral arm thickness
-      const spreadRadial = (Math.random() - 0.5 + (Math.random() - 0.5)) * (20 + u * 75);
-      const spreadTangential = (Math.random() - 0.5) * (15 + u * 45);
-      const spreadVertical = (Math.random() - 0.5 + (Math.random() - 0.5)) * (10 + u * 28);
-
-      const rEff = radius + spreadRadial;
-      const x = Math.cos(theta) * rEff - Math.sin(theta) * spreadTangential;
-      const z = Math.sin(theta) * rEff + Math.cos(theta) * spreadTangential;
-      const y = spreadVertical;
-
-      dummy.position.set(x, y, z);
-      const scale = 0.7 + Math.random() * 1.3;
-      dummy.scale.set(scale, scale, scale);
-      dummy.updateMatrix();
-
-      instancedMesh.setMatrixAt(i, dummy.matrix);
-
-      // Color mapping
-      const baseCol = domainColors[arm];
-      nodeColor.copy(baseCol);
-
-      // 12% probability of Magenta Second Brain crystalline accent node along arm
-      if (Math.random() < 0.12) {
-        nodeColor.setHex(0xe879f9);
-      }
-      instancedMesh.setColorAt(i, nodeColor);
-
-      starPositionsArray[i * 3 + 0] = x;
-      starPositionsArray[i * 3 + 1] = y;
-      starPositionsArray[i * 3 + 2] = z;
-      starDomainsArray[i] = domainNames[arm];
-    }
-
-    // 6.2 Populate Central Galactic Bulge (10,000 stars)
-    for (let i = armStarsCount; i < nodeCount; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const r = 68 + Math.pow(Math.random(), 1.6) * 240;
-      const height = (Math.random() - 0.5) * 36 * (1.0 - r / 320);
-
-      const x = Math.cos(angle) * r;
-      const z = Math.sin(angle) * r;
-      const y = height;
-
-      dummy.position.set(x, y, z);
-      const scale = 0.6 + Math.random() * 1.1;
-      dummy.scale.set(scale, scale, scale);
-      dummy.updateMatrix();
-
-      instancedMesh.setMatrixAt(i, dummy.matrix);
-
-      // Bulge transitions from Event Horizon Lavender to Platinum
-      if (Math.random() < 0.6) {
-        nodeColor.setHex(0xaa88ff);
-      } else {
-        nodeColor.setHex(0xdddddd);
-      }
-      instancedMesh.setColorAt(i, nodeColor);
-
-      starPositionsArray[i * 3 + 0] = x;
-      starPositionsArray[i * 3 + 1] = y;
-      starPositionsArray[i * 3 + 2] = z;
-      starDomainsArray[i] = '04_STACK_E_SKILLS';
-    }
-
-    instancedMesh.instanceMatrix.needsUpdate = true;
-    if (instancedMesh.instanceColor) {
-      instancedMesh.instanceColor.needsUpdate = true;
-    }
-    scene.add(instancedMesh);
-
-    // 6.3 Spatial Octree LOD (FLOW-GALAXY-LOD-01)
-    const octreeLOD = new SpatialOctreeLOD({ maxDepth: 4, maxPerLeaf: 1024 });
-    octreeLOD.build(starPositionsArray, starDomainsArray);
+    octreeLOD.build(swarmPositions, swarmDomains);
     (window as any).__kalinarGalaxyOctree = octreeLOD;
 
     // 7. 7 Canonical Agent Swarm Nodes & Orbiting Artifact Satellites
@@ -879,11 +711,6 @@ export function KalinarGalaxyCanvas() {
         bands
       );
 
-      // Rotate galaxy instanced stars
-      if (!isReducedMotion) {
-        instancedMesh.rotation.y = elapsedTime * 0.012;
-      }
-
       // Update 7 Canonical Agent Swarm Orbit Positions
       const updatedAgentPositions: Array<{
         id: string;
@@ -1016,9 +843,6 @@ export function KalinarGalaxyCanvas() {
       singularityCore.dispose();
       beamsLayer.dispose();
       octreeLOD.dispose();
-      starGeometry.dispose();
-      starMaterial.dispose();
-      instancedMesh.dispose();
 
       renderer.dispose();
       if (renderer.domElement.parentElement) {

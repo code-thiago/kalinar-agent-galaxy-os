@@ -251,3 +251,36 @@ stateDiagram-v2
 1. **Boot:** `hydrateFromGroundTruth()` executa `scanWorkspaceNodes`, `querySecondBrainVault`, `getHistoricalTelemetry`, `manageFifoQueue` e `discoverLlmProviders`. Se `hasAnyConfiguredEngine === false`, exibe `LlmOnboardingModal`.
 2. **Navegação Lateral:** 4 abas (`01 // ENXAME & AGENTES`, `02 // SECOND BRAIN RAG`, `03 // MODELOS LLM & CUSTO`, `04 // FIREWALL & REGRAS`) + `SidebarMiniCli` ancorada na base.
 3. **Inspetor Direito (Módulo A + Módulo B):** Voz Tauz DSP (`[ OUVIR PT-BR ]`, `[ BRIEFING ]`, `[ SILENCIAR ]`) acima do Inspetor Contextual (`second-brain-note-reader`, `sovereign-diff-inspector`, ou controles soberanos de 1 clique do agente).
+
+---
+
+## v3.0.0 Control Plane & Software Factory Flow Synchronization
+
+### Canonical 3-System Separation Contract
+
+```text
+1. second-brain (Knowledge & Governance Vault)
+   - Path: C:\Users\thiag\OneDrive\Documentos\Developer\second brain
+   - Owns: Obsidian notes, ADRs, 7 Canonical Agent Hubs (05_AGENTS/), Skills.
+2. sky-forge (Headless Vendor-Agnostic Software Factory)
+   - Path: C:\Dev\sky-forge | Repo: code-thiago/sky-forge | Service: SkyForgeSwarmDaemon
+   - Owns: Hexagonal Ports (StateStorePort, TaskSourcePort, WorkspacePort, CollectorPort),
+           Git Worktree Build Lane (400-line cap, WIP-PARTIAL, root-cause-hash, Draft PR),
+           Super-Review Gate (review_findings R1..Rn, Over-Engineering non-blocking rule,
+           Adversarial Truth-Check MIN >= 70, SHA-pinned Merge Gate), Audit Telemetry Ledger.
+3. Kalinar (Sovereign Control Plane UI)
+   - Owns: LLM model connections (Argon/Claude/Gemini), command dispatch, real-time notifications,
+           agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit,
+           and token/cost analytics read from sky-forge StateStorePort.
+```
+
+### Cross-System Execution Flow (`FLOW-FACTORY-SYNC-01`)
+
+```mermaid
+flowchart LR
+    SB["second-brain Vault<br/>ADRs, 05_AGENTS/, Skills"] -->|"Context & Governance"| SF
+    KAL["Kalinar Control Plane UI<br/>LLM Connections (Argon/Claude/Gemini)<br/>Command Dispatch & Notifications"] -->|"Task Dispatch (TaskSourcePort)"| SF["sky-forge (SkyForgeSwarmDaemon)<br/>Hexagonal Ports & Build Lane"]
+    SF -->|"Worktree Build (400-line cap, WIP-PARTIAL, Draft PR)"| SR["Super-Review Gate<br/>R1..Rn, Truth-Check MIN >= 70, SHA Merge Gate"]
+    SR -->|"Audit Telemetry Ledger"| SS["StateStorePort (SQLite WAL)"]
+    SS -->|"Read-Only Timelines, Diffs, QA, PR Audit, Cost"| KAL
+```

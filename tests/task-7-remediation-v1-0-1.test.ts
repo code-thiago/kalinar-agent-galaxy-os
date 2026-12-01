@@ -38,17 +38,17 @@ describe('Task 7 Remediation Patch (v1.0.1)', () => {
     }
   });
 
-  it('Remediation 1: Accretion Disk Shader has 60.0 sparkle exponent and lavender spark color', () => {
+  it('Remediation 1: Clean Singularity Core keeps Event Horizon (#000000) and voice-reactive Photon Ring (#AA88FF) with zero scattered dust', () => {
     expect(accretionDiskShader.vertexShader).toContain('pow(aRandom.z, 60.0)');
-    // Lavender spark #AA88FF corresponds to vec3(0.667, 0.533, 1.0)
     expect(accretionDiskShader.fragmentShader).toContain('0.667, 0.533, 1.0');
 
     const coreFile = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/galaxy/KalinarSingularityCore.tsx'),
       'utf-8'
     );
-    expect(coreFile).toContain('262144');
-    expect(coreFile).toContain('window.innerWidth < 768 ? 65536 : 262144');
+    expect(coreFile).toContain('0x000000');
+    expect(coreFile).toContain('0xaa88ff');
+    expect(coreFile).not.toContain('262144');
   });
 
   it('Remediation 2: AgentLivePreviewCard.LiveViewport has data-slot="agent-card-viewport" and min-h-[160px]', () => {
