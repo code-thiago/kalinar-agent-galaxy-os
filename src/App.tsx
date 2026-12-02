@@ -46,6 +46,7 @@ export function App() {
 
   useEffect(() => {
     void useKalinarStore.getState().hydrateFromGroundTruth();
+    void useKalinarStore.getState().loadWorkspaceProfiles();
     const cleanupDaemonPush = useKalinarStore.getState().subscribeToDaemonPushAlerts();
 
     if (typeof window !== 'undefined' && (window as any).kalinarApi) {

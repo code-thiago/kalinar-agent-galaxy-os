@@ -25,11 +25,15 @@ export const LlmOnboardingModal = React.memo(function LlmOnboardingModal() {
     dismissOnboarding,
     saveProviderCredential,
     refreshLlmDiscovery,
+    pickAndSetWorkspaceDirectory,
+    saveWorkspaceProfile,
   } = useKalinarStore();
 
   const [providerId, setProviderId] = useState<LlmProviderId>('gemini');
   const [credentialValue, setCredentialValue] = useState<string>('');
   const [ollamaUrl, setOllamaUrl] = useState<string>('http://127.0.0.1:11434');
+  const [selectedWorkspaceRoot, setSelectedWorkspaceRoot] = useState<string | null>(null);
+  const [selectedVaultRoot, setSelectedVaultRoot] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -55,6 +59,17 @@ export const LlmOnboardingModal = React.memo(function LlmOnboardingModal() {
 
     setIsSubmitting(true);
     try {
+      if (selectedWorkspaceRoot) {
+        const parts = selectedWorkspaceRoot.replace(/[\\/]+$/, '').split(/[\\/]/);
+        const profileName = parts[parts.length - 1] || 'Primary Workspace';
+        await saveWorkspaceProfile({
+          name: profileName,
+          workspaceRoot: selectedWorkspaceRoot,
+          vaultRoot: selectedVaultRoot,
+          setActive: true,
+        });
+      }
+
       const result = await saveProviderCredential({
         providerId,
         apiKey: payloadValue,
@@ -211,6 +226,86 @@ export const LlmOnboardingModal = React.memo(function LlmOnboardingModal() {
               {errorMsg}
             </div>
           )}
+
+          {/* Optional Workspace & Second Brain Vault Section */}
+          <div
+            data-slot="onboarding-workspace-section"
+            style={{
+              border: '1px solid #1F232E',
+              backgroundColor: '#000000',
+              padding: '10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <span style={{ color: '#9A9A9A', fontSize: '11px', fontWeight: 700 }}>
+              [ WORKSPACE &amp; SECOND BRAIN VAULT (OPTIONAL) ]
+            </span>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              <button
+                type="button"
+                data-slot="onboarding-select-workspace-btn"
+                onClick={() => {
+                  void pickAndSetWorkspaceDirectory('WORKSPACE').then((res) => {
+                    if (res.ok && !res.canceled && res.selectedPath) {
+                      setSelectedWorkspaceRoot(res.selectedPath);
+                    }
+                  });
+                }}
+                style={{
+                  backgroundColor: '#0D0F14',
+                  color: '#DDDDDD',
+                  border: '1px solid #1F232E',
+                  padding: '6px 8px',
+                  fontSize: '11px',
+                  fontFamily: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                [ SELECT PROJECT FOLDER ]
+              </button>
+
+              <button
+                type="button"
+                data-slot="onboarding-select-vault-btn"
+                onClick={() => {
+                  void pickAndSetWorkspaceDirectory('VAULT').then((res) => {
+                    if (res.ok && !res.canceled && res.selectedPath) {
+                      setSelectedVaultRoot(res.selectedPath);
+                    }
+                  });
+                }}
+                style={{
+                  backgroundColor: '#0D0F14',
+                  color: '#DDDDDD',
+                  border: '1px solid #1F232E',
+                  padding: '6px 8px',
+                  fontSize: '11px',
+                  fontFamily: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                [ SELECT MARKDOWN/OBSIDIAN VAULT ]
+              </button>
+            </div>
+
+            {(selectedWorkspaceRoot || selectedVaultRoot) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '10.5px', color: '#34D399', textTransform: 'none' }}>
+                {selectedWorkspaceRoot && (
+                  <span title={selectedWorkspaceRoot} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    PROJECT: {selectedWorkspaceRoot}
+                  </span>
+                )}
+                {selectedVaultRoot && (
+                  <span title={selectedVaultRoot} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    VAULT: {selectedVaultRoot}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
             <button

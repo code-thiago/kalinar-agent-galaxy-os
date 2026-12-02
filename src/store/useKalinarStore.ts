@@ -8,8 +8,10 @@ import { create } from 'zustand';
 import {
   AgentNode,
   AgentStatus,
+  AppUpdateStatus,
   DaemonServerPushAlert,
   DaemonServerPushAlertSchema,
+  DirectoryPickerResult,
   DiscoveredLlmProvider,
   FifoQueueItem,
   LlmModelId,
@@ -23,6 +25,10 @@ import {
   SynapticBeam,
   VaultOperationResult,
   VoiceState,
+  WorkspaceDirectoryKind,
+  WorkspaceProfile,
+  WorkspaceProfileMutationResponse,
+  WorkspaceProfilesState,
   WorkspaceScanResult,
 } from '../types/kalinar.js';
 
@@ -127,6 +133,12 @@ export interface KalinarGroundTruthApi {
     probedAt: number;
     latencyMs: number;
   }>;
+  getWorkspaceProfiles?: () => Promise<WorkspaceProfilesState>;
+}
+
+function deriveActiveWorkspaceProfile(state: WorkspaceProfilesState): WorkspaceProfile | null {
+  if (!state.activeProfileId) return null;
+  return state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
 }
 
 function getKalinarBridge(): any {
@@ -291,6 +303,22 @@ interface KalinarStoreState extends VisionBWorkspaceSlice, SovereignControlsSlic
   activeLocalModels: string[];
   isDiscoveringLlms: boolean;
   hasAnyConfiguredEngine: boolean;
+  workspaceProfilesState: WorkspaceProfilesState;
+  activeWorkspaceProfile: WorkspaceProfile | null;
+  appUpdateStatus: AppUpdateStatus | null;
+
+  loadWorkspaceProfiles: () => Promise<WorkspaceProfilesState>;
+  pickAndSetWorkspaceDirectory: (kind: WorkspaceDirectoryKind) => Promise<DirectoryPickerResult>;
+  saveWorkspaceProfile: (input: {
+    id?: string;
+    name: string;
+    workspaceRoot: string;
+    vaultRoot?: string | null;
+    setActive?: boolean;
+  }) => Promise<WorkspaceProfileMutationResponse>;
+  switchWorkspaceProfile: (profileId: string | null) => Promise<WorkspaceProfileMutationResponse>;
+  deleteWorkspaceProfile: (profileId: string) => Promise<WorkspaceProfileMutationResponse>;
+  checkForUpdates: () => Promise<AppUpdateStatus>;
 
   setFilter: (filter: string) => void;
   toggleBottomDock: () => void;
@@ -365,6 +393,9 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
   activeLocalModels: [],
   isDiscoveringLlms: false,
   hasAnyConfiguredEngine: false,
+  workspaceProfilesState: { activeProfileId: null, profiles: [] },
+  activeWorkspaceProfile: null,
+  appUpdateStatus: null,
   activeNoteReader: null,
   activeDiffInspector: null,
   modelHotSwapTargetAgentId: null,
@@ -637,6 +668,165 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
           : a
       ),
     }));
+  },
+
+  loadWorkspaceProfiles: async () => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.getWorkspaceProfiles !== 'function') {
+      return get().workspaceProfilesState;
+    }
+    try {
+      const state: WorkspaceProfilesState = await bridge.getWorkspaceProfiles();
+      if (state && Array.isArray(state.profiles)) {
+        set({
+          workspaceProfilesState: state,
+          activeWorkspaceProfile: deriveActiveWorkspaceProfile(state),
+        });
+        return state;
+      }
+    } catch {
+      // Keep existing state on IPC failure
+    }
+    return get().workspaceProfilesState;
+  },
+
+  pickAndSetWorkspaceDirectory: async (kind) => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.pickDirectory !== 'function') {
+      return {
+        ok: false,
+        canceled: false,
+        selectedPath: null,
+        error: 'IPC_UNAVAILABLE',
+      };
+    }
+    try {
+      const res: DirectoryPickerResult = await bridge.pickDirectory(kind);
+      return res;
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        canceled: false,
+        selectedPath: null,
+        error: err instanceof Error ? err.message : 'PICK_DIRECTORY_FAILED',
+      };
+    }
+  },
+
+  saveWorkspaceProfile: async (input) => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.saveWorkspaceProfile !== 'function') {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: 'IPC_UNAVAILABLE',
+      };
+    }
+    try {
+      const res: WorkspaceProfileMutationResponse = await bridge.saveWorkspaceProfile(input);
+      if (res?.ok && res?.state) {
+        set({
+          workspaceProfilesState: res.state,
+          activeWorkspaceProfile: deriveActiveWorkspaceProfile(res.state),
+        });
+      }
+      return res;
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: err instanceof Error ? err.message : 'SAVE_PROFILE_FAILED',
+      };
+    }
+  },
+
+  switchWorkspaceProfile: async (profileId) => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.setActiveWorkspaceProfile !== 'function') {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: 'IPC_UNAVAILABLE',
+      };
+    }
+    try {
+      const res: WorkspaceProfileMutationResponse = await bridge.setActiveWorkspaceProfile(profileId);
+      if (res?.ok && res?.state) {
+        set({
+          workspaceProfilesState: res.state,
+          activeWorkspaceProfile: deriveActiveWorkspaceProfile(res.state),
+        });
+      }
+      return res;
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: err instanceof Error ? err.message : 'SWITCH_PROFILE_FAILED',
+      };
+    }
+  },
+
+  deleteWorkspaceProfile: async (profileId) => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.deleteWorkspaceProfile !== 'function') {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: 'IPC_UNAVAILABLE',
+      };
+    }
+    try {
+      const res: WorkspaceProfileMutationResponse = await bridge.deleteWorkspaceProfile(profileId);
+      if (res?.ok && res?.state) {
+        set({
+          workspaceProfilesState: res.state,
+          activeWorkspaceProfile: deriveActiveWorkspaceProfile(res.state),
+        });
+      }
+      return res;
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        state: get().workspaceProfilesState,
+        error: err instanceof Error ? err.message : 'DELETE_PROFILE_FAILED',
+      };
+    }
+  },
+
+  checkForUpdates: async () => {
+    const bridge = getKalinarBridge();
+    const prevVersion = get().appUpdateStatus?.currentVersion ?? '';
+    set({
+      appUpdateStatus: {
+        currentVersion: prevVersion,
+        status: 'CHECKING',
+      },
+    });
+
+    if (!bridge || typeof bridge.checkForAppUpdates !== 'function') {
+      const fallback: AppUpdateStatus = {
+        currentVersion: prevVersion,
+        status: 'ERROR',
+        error: 'IPC_UNAVAILABLE',
+      };
+      set({ appUpdateStatus: fallback });
+      return fallback;
+    }
+
+    try {
+      const res: AppUpdateStatus = await bridge.checkForAppUpdates();
+      set({ appUpdateStatus: res });
+      return res;
+    } catch (err: unknown) {
+      const errStatus: AppUpdateStatus = {
+        currentVersion: prevVersion,
+        status: 'ERROR',
+        error: err instanceof Error ? err.message : 'NETWORK_UNAVAILABLE',
+      };
+      set({ appUpdateStatus: errStatus });
+      return errStatus;
+    }
   },
 
   refreshLlmDiscovery: async () => {
@@ -1030,12 +1220,13 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
       return;
     }
 
-    const [scanRes, vaultRes, telemetryRes, fifoRes, llmRes] = await Promise.allSettled([
+    const [scanRes, vaultRes, telemetryRes, fifoRes, llmRes, profilesRes] = await Promise.allSettled([
       api.scanWorkspaceNodes ? api.scanWorkspaceNodes() : Promise.resolve(null),
       api.querySecondBrainVault ? api.querySecondBrainVault({ maxResults: 50 }) : Promise.resolve(null),
       api.getHistoricalTelemetry ? api.getHistoricalTelemetry(50) : Promise.resolve([]),
       api.manageFifoQueue ? api.manageFifoQueue({ action: 'LIST' }) : Promise.resolve(null),
       api.discoverLlmProviders ? api.discoverLlmProviders() : Promise.resolve(null),
+      api.getWorkspaceProfiles ? api.getWorkspaceProfiles() : Promise.resolve(null),
     ]);
 
     set((state) => {
@@ -1094,6 +1285,13 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
           ? llmReport.activeLocalModels
           : state.activeLocalModels;
 
+      const nextProfilesState =
+        profilesRes.status === 'fulfilled' &&
+        profilesRes.value &&
+        Array.isArray(profilesRes.value.profiles)
+          ? profilesRes.value
+          : state.workspaceProfilesState;
+
       return {
         isHydrated: true,
         agents: nextAgents,
@@ -1106,6 +1304,8 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
         discoveredModels: nextDiscoveredModels,
         activeLocalModels: nextActiveLocalModels,
         hasAnyConfiguredEngine: computeHasAnyConfiguredEngine(nextProviders),
+        workspaceProfilesState: nextProfilesState,
+        activeWorkspaceProfile: deriveActiveWorkspaceProfile(nextProfilesState),
         selectedAgentId:
           state.selectedAgentId && nextAgents.some((a) => a.id === state.selectedAgentId)
             ? state.selectedAgentId
@@ -1134,6 +1334,9 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
       activeLocalModels: [],
       isDiscoveringLlms: false,
       hasAnyConfiguredEngine: false,
+      workspaceProfilesState: { activeProfileId: null, profiles: [] },
+      activeWorkspaceProfile: null,
+      appUpdateStatus: null,
       activeNoteReader: null,
       activeDiffInspector: null,
       modelHotSwapTargetAgentId: null,

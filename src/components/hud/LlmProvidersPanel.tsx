@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import { useKalinarStore } from '../../store/useKalinarStore.js';
 import { DiscoveredLlmProvider, LlmProviderId } from '../../types/kalinar.js';
+import { WorkspaceProfilePanel } from './WorkspaceProfilePanel.js';
 
 const DETERMINISTIC_ROLE_ROUTES: Array<{ role: string; model: string }> = [
   { role: 'ARQUITETURA', model: 'gemini-4-pro' },
@@ -85,6 +86,8 @@ export const LlmProvidersPanel = React.memo(function LlmProvidersPanel() {
         fontVariantNumeric: 'tabular-nums',
       }}
     >
+      <WorkspaceProfilePanel />
+
       {/* Header + Rescan */}
       <div
         style={{
