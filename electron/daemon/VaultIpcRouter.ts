@@ -33,7 +33,15 @@ import type {
 export interface VaultIpcRouterDeps {
   sqliteStore: KalinarSqliteStore | null;
   daemonClient?: DaemonClient | null;
-  vaultRoot?: string;
+  vaultRoot?: string | null;
+  resolveVaultRoot?: () => string | null;
+}
+
+function resolveEffectiveVaultRoot(deps: VaultIpcRouterDeps): string | null {
+  if (typeof deps.resolveVaultRoot === 'function') {
+    return deps.resolveVaultRoot();
+  }
+  return deps.vaultRoot ?? null;
 }
 
 function computeSpiralCoordinates(
@@ -90,10 +98,19 @@ export function handleQuerySecondBrainVault(
   deps: VaultIpcRouterDeps
 ): SecondBrainQueryResult {
   const start = performance.now();
-  const vaultRoot = deps.vaultRoot || process.cwd();
+  const vaultRoot = resolveEffectiveVaultRoot(deps);
   let effectiveParams = params;
 
   if (params?.targetPath) {
+    if (!vaultRoot) {
+      return {
+        success: false,
+        notes: [],
+        total: 0,
+        searchLatencyMs: Number((performance.now() - start).toFixed(4)),
+        error: 'NO_ACTIVE_VAULT_ROOT',
+      };
+    }
     const check = sanitizeWorkspaceFilePath(vaultRoot, params.targetPath);
     if (!check.valid) {
       return {
@@ -134,7 +151,19 @@ export async function handleInjectSecondBrainNote(
   deps: VaultIpcRouterDeps
 ): Promise<SecondBrainInjectResult> {
   const start = performance.now();
-  const vaultRoot = deps.vaultRoot || process.cwd();
+  const vaultRoot = resolveEffectiveVaultRoot(deps);
+  if (!vaultRoot) {
+    return {
+      success: false,
+      note: null,
+      spawned3DNode: null,
+      node3D: null,
+      persistedToDisk: false,
+      persistedToSqlite: false,
+      latencyMs: Number((performance.now() - start).toFixed(2)),
+      error: 'NO_ACTIVE_VAULT_ROOT',
+    };
+  }
   const title = payload?.title || 'untitled';
   const domain = payload?.domain || '01_PROJETOS';
   const candidateRel =
@@ -294,8 +323,17 @@ export async function handleSyncObsidianCanvas(
   deps: VaultIpcRouterDeps
 ): Promise<CanvasSyncResult> {
   const start = performance.now();
-  const vaultRoot = deps.vaultRoot || process.cwd();
+  const vaultRoot = resolveEffectiveVaultRoot(deps);
   const rawCanvasPath = payload?.canvasPath || 'KALINAR_GALAXY.canvas';
+  if (!vaultRoot) {
+    return {
+      success: false,
+      direction: payload?.direction || 'EXPORT_TO_CANVAS',
+      canvasPath: rawCanvasPath,
+      latencyMs: Number((performance.now() - start).toFixed(2)),
+      error: 'NO_ACTIVE_VAULT_ROOT',
+    };
+  }
   const check = sanitizeWorkspaceFilePath(vaultRoot, rawCanvasPath);
 
   if (!check.valid) {
@@ -404,7 +442,11 @@ export function handleReadSecondBrainNote(
   payload: { relativePath: string } | string,
   deps: VaultIpcRouterDeps
 ): ReadSecondBrainNoteResult {
-  const vaultRoot = path.resolve(deps.vaultRoot || process.cwd());
+  const effectiveVaultRoot = resolveEffectiveVaultRoot(deps);
+  if (!effectiveVaultRoot) {
+    return { ok: false, error: 'NO_ACTIVE_VAULT_ROOT' };
+  }
+  const vaultRoot = path.resolve(effectiveVaultRoot);
   const rawPath = typeof payload === 'string' ? payload : payload?.relativePath || '';
 
   const check = sanitizeWorkspaceFilePath(vaultRoot, rawPath);

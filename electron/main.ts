@@ -4,7 +4,7 @@
  * Strictly Zero Emojis
  */
 
-import { app, BrowserWindow, ipcMain, Menu, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -24,6 +24,11 @@ import {
 import { processController } from './daemon/ProcessController.js';
 import { LlmCredentialVault, SafeStorageAdapter, VaultSaveKeyPayload } from './llm/LlmCredentialVault.js';
 import { LlmDiscoveryService } from './llm/LlmDiscoveryService.js';
+import {
+  SaveWorkspaceProfileInput,
+  WorkspaceProfileStore,
+} from './workspace/WorkspaceProfileStore.js';
+import { AppUpdateService } from './updater/AppUpdateService.js';
 import { eventBus } from '../src/core/KalinarEventBus.js';
 import { ZenFirewall } from '../src/core/ZenFirewall.js';
 import {
@@ -64,6 +69,12 @@ export const ELECTRON_IPC_CHANNELS = [
   'kalinar:save_llm_provider_key',
   'kalinar:remove_llm_provider_key',
   'kalinar:read_second_brain_note',
+  'kalinar:workspace_get_profiles',
+  'kalinar:workspace_pick_directory',
+  'kalinar:workspace_save_profile',
+  'kalinar:workspace_set_active_profile',
+  'kalinar:workspace_delete_profile',
+  'kalinar:app_check_updates',
   'daemon:server_push_alert',
 ] as const;
 
@@ -73,6 +84,8 @@ let daemon: KalinarDaemon | null = null;
 let daemonClient: DaemonClient | null = null;
 let llmCredentialVault: LlmCredentialVault | null = null;
 let llmDiscoveryService: LlmDiscoveryService | null = null;
+let workspaceProfileStore: WorkspaceProfileStore | null = null;
+let appUpdateService: AppUpdateService | null = null;
 const activeShellLeases = new Map<
   number,
   { pid: number; leaseScope: ProcessLeaseScope; command: string }
@@ -107,6 +120,22 @@ function getOrCreateLlmDiscoveryService(): LlmDiscoveryService {
     });
   }
   return llmDiscoveryService;
+}
+
+function getOrCreateWorkspaceProfileStore(): WorkspaceProfileStore {
+  if (!workspaceProfileStore) {
+    workspaceProfileStore = new WorkspaceProfileStore({
+      userDataDir: app.getPath('userData'),
+    });
+  }
+  return workspaceProfileStore;
+}
+
+function getOrCreateAppUpdateService(): AppUpdateService {
+  if (!appUpdateService) {
+    appUpdateService = new AppUpdateService();
+  }
+  return appUpdateService;
 }
 
 const initialSingularityState: SingularityCoreState = {
@@ -188,7 +217,12 @@ function createWindow(): void {
 function setupIpcHandlers(): void {
   ipcMain.handle('kalinar:get_singularity_state', async () => {
     if (!daemon && sqliteStore) {
-      daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+      const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
     }
     const scannedAgents = daemon ? daemon.scanWorkspaceNodes().agents : [];
     const activeCount = scannedAgents.filter(
@@ -204,7 +238,12 @@ function setupIpcHandlers(): void {
 
   ipcMain.handle('kalinar:get_active_agents', async () => {
     if (!daemon && sqliteStore) {
-      daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+      const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
     }
     if (!daemon) {
       daemon = new KalinarDaemon();
@@ -283,8 +322,9 @@ function setupIpcHandlers(): void {
         let stdout = '';
         let stderr = '';
 
+        const activeWs = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
         const proc = spawn(shellCmd, shellArgs, {
-          cwd: cwd || process.cwd(),
+          cwd: cwd || activeWs || process.cwd(),
           windowsHide: true,
           detached: !isWin,
         });
@@ -429,7 +469,12 @@ function setupIpcHandlers(): void {
       payload: { targetAgentId: string; instruction: string; modelId?: LlmModelId }
     ) => {
       if (!daemon && sqliteStore) {
-        daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+        const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
       }
       if (!daemon) {
         return {
@@ -456,7 +501,12 @@ function setupIpcHandlers(): void {
       }
     ) => {
       if (!daemon && sqliteStore) {
-        daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+        const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
       }
 
       if (daemon && payload.checkpointId && payload.errorCode && payload.errorCode !== 'NONE') {
@@ -497,7 +547,12 @@ function setupIpcHandlers(): void {
     'kalinar:get_live_git_diff',
     async (_event, payload: { filePath: string; stagedBuffer?: string }) => {
       if (!daemon && sqliteStore) {
-        daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+        const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
       }
       if (!daemon) {
         daemon = new KalinarDaemon();
@@ -520,7 +575,12 @@ function setupIpcHandlers(): void {
       }
     ) => {
       if (!daemon && sqliteStore) {
-        daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+        const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
       }
       if (!daemon) {
         daemon = new KalinarDaemon();
@@ -531,7 +591,12 @@ function setupIpcHandlers(): void {
 
   ipcMain.handle('kalinar:scan_workspace_nodes', async () => {
     if (!daemon && sqliteStore) {
-      daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+      const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
     }
     if (!daemon) {
       daemon = new KalinarDaemon();
@@ -550,7 +615,12 @@ function setupIpcHandlers(): void {
       }
     ) => {
       if (!daemon && sqliteStore) {
-        daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+        const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
       }
       if (!daemon) {
         return { items: [], promoted: null, clearedCount: 0 };
@@ -603,7 +673,6 @@ function setupIpcHandlers(): void {
   ipcMain.handle(
     'kalinar:sync_obsidian_canvas',
     async (_event, payload?: CanvasSyncRequest) => {
-      const wsPath = process.cwd();
       if (!daemonClient) {
         daemonClient = DaemonClient.getSharedInstance();
       }
@@ -616,7 +685,7 @@ function setupIpcHandlers(): void {
       return await handleSyncObsidianCanvas(payload, {
         sqliteStore,
         daemonClient,
-        vaultRoot: wsPath,
+        resolveVaultRoot: () => getOrCreateWorkspaceProfileStore().getActiveVaultRoot(),
       });
     }
   );
@@ -624,7 +693,6 @@ function setupIpcHandlers(): void {
   ipcMain.handle(
     'kalinar:query_second_brain_vault',
     async (_event, params?: SecondBrainVaultQueryParams) => {
-      const wsPath = process.cwd();
       if (!daemonClient) {
         daemonClient = DaemonClient.getSharedInstance();
       }
@@ -637,7 +705,7 @@ function setupIpcHandlers(): void {
       return handleQuerySecondBrainVault(params, {
         sqliteStore,
         daemonClient,
-        vaultRoot: wsPath,
+        resolveVaultRoot: () => getOrCreateWorkspaceProfileStore().getActiveVaultRoot(),
       });
     }
   );
@@ -645,7 +713,6 @@ function setupIpcHandlers(): void {
   ipcMain.handle(
     'kalinar:inject_second_brain_note',
     async (_event, payload: SecondBrainInjectPayload) => {
-      const wsPath = process.cwd();
       if (!daemonClient) {
         daemonClient = DaemonClient.getSharedInstance();
       }
@@ -658,7 +725,7 @@ function setupIpcHandlers(): void {
       return await handleInjectSecondBrainNote(payload, {
         sqliteStore,
         daemonClient,
-        vaultRoot: wsPath,
+        resolveVaultRoot: () => getOrCreateWorkspaceProfileStore().getActiveVaultRoot(),
       });
     }
   );
@@ -666,7 +733,6 @@ function setupIpcHandlers(): void {
   ipcMain.handle(
     'kalinar:read_second_brain_note',
     async (_event, payload: { relativePath: string } | string) => {
-      const wsPath = process.cwd();
       if (!daemonClient) {
         daemonClient = DaemonClient.getSharedInstance();
       }
@@ -679,7 +745,7 @@ function setupIpcHandlers(): void {
       return handleReadSecondBrainNote(payload, {
         sqliteStore,
         daemonClient,
-        vaultRoot: wsPath,
+        resolveVaultRoot: () => getOrCreateWorkspaceProfileStore().getActiveVaultRoot(),
       });
     }
   );
@@ -745,6 +811,82 @@ function setupIpcHandlers(): void {
       };
     }
   );
+
+  ipcMain.handle('kalinar:workspace_get_profiles', async () => {
+    return getOrCreateWorkspaceProfileStore().getProfilesState();
+  });
+
+  ipcMain.handle(
+    'kalinar:workspace_pick_directory',
+    async (_event, payload?: { kind?: 'WORKSPACE' | 'VAULT' }) => {
+      const store = getOrCreateWorkspaceProfileStore();
+      const title =
+        payload?.kind === 'VAULT'
+          ? 'Select Second Brain Vault Directory'
+          : 'Select Workspace Directory';
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title,
+        properties: ['openDirectory'],
+      };
+      const result = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+
+      if (result.canceled || result.filePaths.length === 0) {
+        return {
+          ok: true,
+          canceled: true,
+          selectedPath: null,
+        };
+      }
+
+      const check = store.validateDirectoryPath(result.filePaths[0]);
+      if (!check.valid) {
+        return {
+          ok: false,
+          canceled: false,
+          selectedPath: null,
+          error: check.error,
+        };
+      }
+
+      return {
+        ok: true,
+        canceled: false,
+        selectedPath: check.resolved,
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'kalinar:workspace_save_profile',
+    async (_event, payload: SaveWorkspaceProfileInput) => {
+      return getOrCreateWorkspaceProfileStore().saveProfile(payload);
+    }
+  );
+
+  ipcMain.handle(
+    'kalinar:workspace_set_active_profile',
+    async (_event, payload: { profileId: string | null } | string | null) => {
+      const profileId =
+        payload === null || typeof payload === 'string'
+          ? payload
+          : payload?.profileId ?? null;
+      return getOrCreateWorkspaceProfileStore().setActiveProfile(profileId);
+    }
+  );
+
+  ipcMain.handle(
+    'kalinar:workspace_delete_profile',
+    async (_event, payload: { profileId: string } | string) => {
+      const profileId = typeof payload === 'string' ? payload : payload?.profileId || '';
+      return getOrCreateWorkspaceProfileStore().deleteProfile(profileId);
+    }
+  );
+
+  ipcMain.handle('kalinar:app_check_updates', async () => {
+    return await getOrCreateAppUpdateService().checkForUpdates();
+  });
 }
 
 if (!app.isPackaged || process.env.VITE_DEV_SERVER_URL) {
@@ -778,7 +920,12 @@ app.whenReady().then(async () => {
       readOnly: true,
       daemonClient,
     });
-    daemon = new KalinarDaemon({}, sqliteStore, eventBus);
+    const activeWorkspaceRoot = getOrCreateWorkspaceProfileStore().getActiveWorkspaceRoot();
+    daemon = new KalinarDaemon(
+      activeWorkspaceRoot ? { workspacePath: activeWorkspaceRoot } : {},
+      sqliteStore,
+      eventBus
+    );
     await daemon.start();
 
     // Bridge Daemon Server-Push Events to Renderer Telemetry & Voice Control Plane

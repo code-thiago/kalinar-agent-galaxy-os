@@ -7,10 +7,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   AgentNode,
+  AppUpdateStatus,
   ApproveOrRevertDiffResult,
   CanvasSyncRequest,
   CanvasSyncResult,
   DaemonServerPushAlert,
+  DirectoryPickerResult,
   DiscoveredLlmProvider,
   ExecutionMode,
   LiveGitDiffResult,
@@ -21,6 +23,10 @@ import {
   SecondBrainQueryResult,
   SecondBrainVaultQueryParams,
   SingularityCoreState,
+  WorkspaceDirectoryKind,
+  WorkspaceProfile,
+  WorkspaceProfileMutationResponse,
+  WorkspaceProfilesState,
   WorkspaceScanResult,
 } from '../src/types/kalinar.js';
 
@@ -46,6 +52,12 @@ export const ELECTRON_IPC_CHANNELS = [
   'kalinar:save_llm_provider_key',
   'kalinar:remove_llm_provider_key',
   'kalinar:read_second_brain_note',
+  'kalinar:workspace_get_profiles',
+  'kalinar:workspace_pick_directory',
+  'kalinar:workspace_save_profile',
+  'kalinar:workspace_set_active_profile',
+  'kalinar:workspace_delete_profile',
+  'kalinar:app_check_updates',
   'daemon:server_push_alert',
 ] as const;
 
@@ -143,6 +155,18 @@ export interface KalinarApiBridge {
     vaultFilePath: string;
     providers?: DiscoveredLlmProvider[];
   }>;
+  getWorkspaceProfiles: () => Promise<WorkspaceProfilesState>;
+  pickDirectory: (kind: WorkspaceDirectoryKind) => Promise<DirectoryPickerResult>;
+  saveWorkspaceProfile: (payload: {
+    id?: string;
+    name: string;
+    workspaceRoot: string;
+    vaultRoot?: string | null;
+    setActive?: boolean;
+  }) => Promise<WorkspaceProfileMutationResponse>;
+  setActiveWorkspaceProfile: (profileId: string | null) => Promise<WorkspaceProfileMutationResponse>;
+  deleteWorkspaceProfile: (profileId: string) => Promise<WorkspaceProfileMutationResponse>;
+  checkForAppUpdates: () => Promise<AppUpdateStatus>;
   onTelemetryStream: (callback: (data: any) => void) => () => void;
   onVoiceStateChange: (callback: (state: any) => void) => () => void;
   onAgentUpdate: (callback: (agent: AgentNode) => void) => () => void;
@@ -195,6 +219,18 @@ const api: KalinarApiBridge = {
     ipcRenderer.invoke('kalinar:save_llm_provider_key', payload),
   removeLlmProviderKey: (providerId: string) =>
     ipcRenderer.invoke('kalinar:remove_llm_provider_key', { providerId }),
+  getWorkspaceProfiles: () =>
+    ipcRenderer.invoke('kalinar:workspace_get_profiles'),
+  pickDirectory: (kind: WorkspaceDirectoryKind) =>
+    ipcRenderer.invoke('kalinar:workspace_pick_directory', { kind }),
+  saveWorkspaceProfile: (payload) =>
+    ipcRenderer.invoke('kalinar:workspace_save_profile', payload),
+  setActiveWorkspaceProfile: (profileId: string | null) =>
+    ipcRenderer.invoke('kalinar:workspace_set_active_profile', { profileId }),
+  deleteWorkspaceProfile: (profileId: string) =>
+    ipcRenderer.invoke('kalinar:workspace_delete_profile', { profileId }),
+  checkForAppUpdates: () =>
+    ipcRenderer.invoke('kalinar:app_check_updates'),
   onTelemetryStream: (callback: (data: any) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
     ipcRenderer.on('telemetry:stream', handler);

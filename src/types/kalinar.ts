@@ -398,3 +398,12 @@ export interface VaultOperationResult {
   error?: string;
 }
 
+export type WorkspaceDirectoryKind = 'WORKSPACE' | 'VAULT';
+
+export interface WorkspaceProfileMutationResponse {
+  ok: boolean;
+  state: import('@kalinar/contracts').WorkspaceProfilesState;
+  profile?: import('@kalinar/contracts').WorkspaceProfile;
+  error?: string;
+}
+
