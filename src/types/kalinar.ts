@@ -143,6 +143,7 @@ export type KalinarEventMap = {
   'voice:two_phase_ack': TwoPhaseVoiceAck;
   'daemon:stream_digest': StreamDigest;
   'daemon:server_push_alert': ServerPushAlertPayload;
+  'daemon:push_alert': import('@kalinar/contracts').DaemonServerPushAlert;
   'daemon:sync_sentinel_lock': SyncSentinelEventPayload;
   'agent:registered': AgentNode;
   'agent:step_updated': { agentId: string; step: number; description: string; preview: string };

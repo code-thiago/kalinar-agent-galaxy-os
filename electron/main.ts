@@ -33,6 +33,7 @@ import {
   ExecutionMode,
   ProcessLeaseScope,
   CanvasSyncRequest,
+  DaemonServerPushAlertSchema,
   SecondBrainInjectPayload,
   SecondBrainVaultQueryParams,
 } from '../src/types/kalinar.js';
@@ -63,6 +64,7 @@ export const ELECTRON_IPC_CHANNELS = [
   'kalinar:save_llm_provider_key',
   'kalinar:remove_llm_provider_key',
   'kalinar:read_second_brain_note',
+  'daemon:server_push_alert',
 ] as const;
 
 let mainWindow: BrowserWindow | null = null;
@@ -782,6 +784,16 @@ app.whenReady().then(async () => {
     // Bridge Daemon Server-Push Events to Renderer Telemetry & Voice Control Plane
     eventBus.on('daemon:server_push_alert', (alert) => {
       mainWindow?.webContents.send('telemetry:stream', alert);
+      const parsed = DaemonServerPushAlertSchema.safeParse(alert);
+      if (parsed.success) {
+        mainWindow?.webContents.send('daemon:server_push_alert', parsed.data);
+      }
+    });
+    eventBus.on('daemon:push_alert', (alert) => {
+      const parsed = DaemonServerPushAlertSchema.safeParse(alert);
+      if (parsed.success) {
+        mainWindow?.webContents.send('daemon:server_push_alert', parsed.data);
+      }
     });
     eventBus.on('voice:two_phase_ack', (ack) => {
       mainWindow?.webContents.send('voice:state_change', {

@@ -10,6 +10,7 @@ import {
   ApproveOrRevertDiffResult,
   CanvasSyncRequest,
   CanvasSyncResult,
+  DaemonServerPushAlert,
   DiscoveredLlmProvider,
   ExecutionMode,
   LiveGitDiffResult,
@@ -45,6 +46,7 @@ export const ELECTRON_IPC_CHANNELS = [
   'kalinar:save_llm_provider_key',
   'kalinar:remove_llm_provider_key',
   'kalinar:read_second_brain_note',
+  'daemon:server_push_alert',
 ] as const;
 
 export interface ShellResult {
@@ -144,6 +146,7 @@ export interface KalinarApiBridge {
   onTelemetryStream: (callback: (data: any) => void) => () => void;
   onVoiceStateChange: (callback: (state: any) => void) => () => void;
   onAgentUpdate: (callback: (agent: AgentNode) => void) => () => void;
+  onDaemonPushAlert: (cb: (alert: DaemonServerPushAlert) => void) => () => void;
 }
 
 const api: KalinarApiBridge = {
@@ -211,6 +214,13 @@ const api: KalinarApiBridge = {
     ipcRenderer.on('agent:update', handler);
     return () => {
       ipcRenderer.removeListener('agent:update', handler);
+    };
+  },
+  onDaemonPushAlert: (cb: (alert: DaemonServerPushAlert) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: DaemonServerPushAlert) => cb(data);
+    ipcRenderer.on('daemon:server_push_alert', handler);
+    return () => {
+      ipcRenderer.removeListener('daemon:server_push_alert', handler);
     };
   },
 };

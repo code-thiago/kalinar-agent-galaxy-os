@@ -19,6 +19,8 @@ import {
 import {
   AgentStatus,
   ApproveOrRevertDiffResult,
+  DaemonServerPushAlert,
+  DaemonServerPushAlertSchema,
   ExecutionMode,
   FifoQueueItem,
   LiveGitDiffResult,
@@ -33,6 +35,10 @@ import {
   type SyncSentinelEvaluation,
   type WatcherOperatingMode,
 } from './SyncSentinelGuard.js';
+import {
+  TelegramNotifier,
+  startTelegramPollingWithBackoff,
+} from './TelegramNotifier.js';
 
 export interface DaemonConfig {
   workspacePath: string;
@@ -43,6 +49,9 @@ export interface DaemonConfig {
   syncSentinelPollMs?: number;
   syncClock?: () => number;
   syncPidAliveCheck?: (pid: number) => boolean;
+  telegramBotToken?: string;
+  telegramAllowedChatIds?: string[];
+  telegramMinIntervalMs?: number;
 }
 
 export interface RingBufferEntry {
@@ -62,6 +71,8 @@ export class KalinarDaemon {
   private store: KalinarSqliteStore;
   private eventBus: KalinarEventBus;
   private syncSentinelGuard: SyncSentinelGuard;
+  private telegramNotifier: TelegramNotifier | null = null;
+  private telegramAbortController: AbortController | null = null;
   private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
   private streamRingBuffer: RingBufferEntry[] = [];
   private agentStatuses: Map<string, AgentStatus> = new Map();
@@ -86,6 +97,9 @@ export class KalinarDaemon {
       syncSentinelPollMs: config?.syncSentinelPollMs,
       syncClock: config?.syncClock,
       syncPidAliveCheck: config?.syncPidAliveCheck,
+      telegramBotToken: config?.telegramBotToken,
+      telegramAllowedChatIds: config?.telegramAllowedChatIds,
+      telegramMinIntervalMs: config?.telegramMinIntervalMs,
     };
     this.zenFirewall = ZenFirewall.getInstance();
     this.store = store || new KalinarSqliteStore();
@@ -229,7 +243,154 @@ export class KalinarDaemon {
       .on('unlink', (filePath) => this.handleFileEvent('unlink', filePath))
       .on('error', (err) => console.error('[WATCHER_ERROR]:', err));
 
+    this.initializeTelegramRuntime();
     this.isRunning = true;
+  }
+
+  public getTelegramNotifier(): TelegramNotifier | null {
+    return this.telegramNotifier;
+  }
+
+  public emitPushAlert(alert: DaemonServerPushAlert): boolean {
+    const parsed = DaemonServerPushAlertSchema.safeParse(alert);
+    if (!parsed.success) {
+      return false;
+    }
+    this.eventBus.emit('daemon:push_alert', parsed.data);
+    if (this.telegramNotifier) {
+      void this.telegramNotifier.notifyPushAlert(parsed.data).catch((err) => {
+        console.warn('[Daemon][WARN] Telegram push notify failed:', err);
+      });
+    }
+    return true;
+  }
+
+  private initializeTelegramRuntime(): void {
+    const token = (
+      this.config.telegramBotToken ??
+      process.env.TELEGRAM_BOT_TOKEN ??
+      ''
+    ).trim();
+
+    if (!token) {
+      // Standby mode when TELEGRAM_BOT_TOKEN is unset
+      this.telegramNotifier = null;
+      return;
+    }
+
+    const allowedChatIds =
+      this.config.telegramAllowedChatIds ??
+      (process.env.TELEGRAM_ALLOWED_CHAT_IDS || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+
+    const apiBase = `https://api.telegram.org/bot${token}`;
+
+    this.telegramNotifier = new TelegramNotifier({
+      allowedChatIds,
+      minIntervalMs: this.config.telegramMinIntervalMs ?? 1500,
+      onEmitPushAlert: (alert) => {
+        this.eventBus.emit('daemon:push_alert', alert);
+      },
+      evaluateGuard: async (input) => {
+        if (input.command === '/pause') {
+          const gate = await this.zenFirewall.evaluateExecutionGate({
+            executionMode: 'STEP_BY_STEP_GATE',
+            isDestructiveAction: true,
+            hasSingleWriterLock: true,
+          });
+          if (!gate.result.canProceed && !gate.result.requiresHumanApproval) {
+            return { decision: 'HARD_BLOCK', reason: gate.result.gateReason };
+          }
+          return {
+            decision: gate.result.requiresHumanApproval ? 'REQUIRE_APPROVAL' : 'AUTO_ALLOW',
+            reason: gate.result.gateReason,
+          };
+        }
+        return { decision: 'AUTO_ALLOW' };
+      },
+      sendMessage: async (chatId, text) => {
+        const res = await fetch(`${apiBase}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text }),
+        });
+        if (!res.ok) {
+          throw new Error(`Telegram sendMessage failed with HTTP ${res.status}`);
+        }
+      },
+      getStatusSummary: () => {
+        const scan = this.scanWorkspaceNodes();
+        const active = scan.agents.filter(
+          (a) => a.status === '[ACTIVE]' || a.status === '[RUNNING]' || a.status === '[STREAM]'
+        ).length;
+        return `[TASK_OK] Kalinar Daemon active. Agents: ${scan.agents.length} total, ${active} running.`;
+      },
+      getSwarmSummary: () => {
+        const scan = this.scanWorkspaceNodes();
+        const lines = scan.agents
+          .slice(0, 7)
+          .map((a) => `${a.filename}: ${a.status}`);
+        return `[TASK_OK] Swarm (${lines.length}): ${lines.join(' | ')}`;
+      },
+      queryVault: (query) => {
+        const connector = new LocalVaultAndMdConnector(this.config.workspacePath, {
+          shadowStore: this.store,
+        });
+        const result = connector.querySecondBrainVault({ query, maxResults: 5 });
+        const refs = result.notes.map((n) => n.wikilink).slice(0, 5);
+        return `[CORTEX_INDEXED] Vault matches (${result.total}): ${refs.join(', ') || 'none'}`;
+      },
+      pauseAgent: (agentId) => {
+        if (!agentId) {
+          return '[WARN] Missing agentId for /pause.';
+        }
+        this.setAgentStatus(agentId, '[HALTED]');
+        return `[HALTED] Agent ${agentId} paused.`;
+      },
+    });
+
+    this.telegramAbortController?.abort();
+    const controller = new AbortController();
+    this.telegramAbortController = controller;
+    let offset = 0;
+
+    void startTelegramPollingWithBackoff(
+      async () => {
+        while (!controller.signal.aborted) {
+          const res = await fetch(
+            `${apiBase}/getUpdates?timeout=25&offset=${offset}`,
+            { signal: controller.signal }
+          );
+          if (res.status === 409) {
+            const err = new Error('Telegram 409 Conflict') as Error & { status: number };
+            err.status = 409;
+            throw err;
+          }
+          if (!res.ok) {
+            throw new Error(`Telegram getUpdates HTTP ${res.status}`);
+          }
+          const body = (await res.json()) as {
+            ok?: boolean;
+            result?: Array<{
+              update_id: number;
+              message?: { chat?: { id?: number | string }; text?: string };
+            }>;
+          };
+          const updates = Array.isArray(body.result) ? body.result : [];
+          for (const upd of updates) {
+            offset = Math.max(offset, upd.update_id + 1);
+            const chatId = upd.message?.chat?.id;
+            const text = upd.message?.text;
+            if (chatId !== undefined && typeof text === 'string' && this.telegramNotifier) {
+              await this.telegramNotifier.handleTelegramCommand(String(chatId), text);
+            }
+          }
+        }
+      },
+      { signal: controller.signal }
+    );
   }
 
   private handleFileEvent(event: 'add' | 'change' | 'unlink', filePath: string): void {
@@ -1035,6 +1196,12 @@ export class KalinarDaemon {
   }
 
   public async stop(): Promise<void> {
+    if (this.telegramAbortController) {
+      this.telegramAbortController.abort();
+      this.telegramAbortController = null;
+    }
+    this.telegramNotifier = null;
+
     for (const timer of this.debounceTimers.values()) {
       clearTimeout(timer);
     }

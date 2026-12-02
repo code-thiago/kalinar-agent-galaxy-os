@@ -11,9 +11,11 @@ import crypto from 'node:crypto';
 import {
   DAEMON_IPC_EVENTS,
   DAEMON_IPC_TRANSPORT,
+  DaemonServerPushAlertSchema,
   type DaemonIpcEnvelope,
   type DaemonIpcEvent,
   type DaemonIpcTransport,
+  type DaemonServerPushAlert,
   type ProcessLeaseScope,
 } from '@kalinar/contracts';
 import { KalinarEventBus } from '../../src/core/KalinarEventBus.js';
@@ -209,6 +211,7 @@ export class DaemonClient {
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private offlineQueue: QueuedWireItem[] = [];
   private serverPushAlertListeners: Set<(alert: ServerPushAlertPayload) => void> = new Set();
+  private daemonPushAlertListeners: Set<(alert: DaemonServerPushAlert) => void> = new Set();
   private serverPushListeners: Set<(envelope: DaemonIpcEnvelope) => void> = new Set();
   private disconnectListeners: Set<() => void> = new Set();
   private reconnectListeners: Set<(transport: DaemonIpcTransport) => void> = new Set();
@@ -263,6 +266,13 @@ export class DaemonClient {
     this.serverPushAlertListeners.add(callback);
     return () => {
       this.serverPushAlertListeners.delete(callback);
+    };
+  }
+
+  public onDaemonPushAlert(callback: (alert: DaemonServerPushAlert) => void): () => void {
+    this.daemonPushAlertListeners.add(callback);
+    return () => {
+      this.daemonPushAlertListeners.delete(callback);
     };
   }
 
@@ -587,6 +597,19 @@ export class DaemonClient {
       }
 
       if (envelope.event === 'daemon:server_push_alert') {
+        const parsedAlert = DaemonServerPushAlertSchema.safeParse(envelope.payload);
+        if (parsedAlert.success) {
+          for (const listener of this.daemonPushAlertListeners) {
+            try {
+              listener(parsedAlert.data);
+            } catch {
+              // Keep push dispatch resilient
+            }
+          }
+          this.eventBus.emit('daemon:push_alert', parsedAlert.data);
+          return;
+        }
+
         const alert = envelope.payload as unknown as ServerPushAlertPayload;
         for (const listener of this.serverPushAlertListeners) {
           try {
