@@ -97,6 +97,130 @@ function renderMarkdownWithHighlights(content: string): React.ReactNode {
   });
 }
 
+export function SynapticFeedStream({
+  alerts,
+  onOpenNote,
+  warRoomHandoffs = [],
+}: {
+  alerts: import('../../types/kalinar.js').DaemonServerPushAlert[];
+  onOpenNote: (relativePath: string, title?: string) => void;
+  warRoomHandoffs?: WarRoomHandoffEntry[];
+}) {
+  return (
+    <div
+      data-slot="synaptic-feed-stream"
+      style={{
+        backgroundColor: '#07080A',
+        border: '1px solid #1F232E',
+        padding: '10px',
+        fontSize: '13px',
+        fontFamily: 'monospace',
+        fontVariantNumeric: 'tabular-nums',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+      }}
+    >
+      {alerts.length === 0 ? (
+        <span style={{ color: '#9A9A9A' }}>[SYNAPTIC_FEED: IDLE]</span>
+      ) : (
+        alerts.map((alert) => {
+          const badgeColor =
+            alert.severity === 'CRITICAL'
+              ? '#F87171'
+              : alert.severity === 'WARN'
+              ? '#FBBF24'
+              : '#AA88FF';
+          const links = (alert.wikilinks || []).slice(0, 2);
+
+          return (
+            <div
+              key={alert.id}
+              data-slot="synaptic-feed-alert"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                borderLeft: `2px solid ${badgeColor}`,
+                paddingLeft: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ color: badgeColor, fontWeight: 700 }}>
+                  {alert.badge}
+                </span>
+                <span style={{ color: '#DDDDDD', overflowWrap: 'break-word' }}>
+                  {alert.title}
+                </span>
+              </div>
+              {alert.pointerPath && (
+                <span style={{ color: '#9A9A9A', fontSize: '12px', overflowWrap: 'break-word' }}>
+                  POINTER: {alert.pointerPath}
+                </span>
+              )}
+              {links.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {links.map((link) => (
+                    <button
+                      key={`${alert.id}-${link}`}
+                      type="button"
+                      data-slot="synaptic-feed-wikilink"
+                      onClick={() =>
+                        onOpenNote(link.replace(/^\[\[|\]\]$/g, ''), link)
+                      }
+                      style={{
+                        backgroundColor: '#0D0F14',
+                        color: '#AA88FF',
+                        border: '1px solid #1F232E',
+                        padding: '2px 6px',
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {link}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+
+      {warRoomHandoffs.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            borderTop: '1px solid #1F232E',
+            paddingTop: '8px',
+          }}
+        >
+          {warRoomHandoffs.slice(-4).map((handoff) => (
+            <div
+              key={handoff.id}
+              className="flex flex-col gap-0.5 border-l border-[#8B5CF6] pl-2"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#00F0FF] truncate">
+                  {handoff.from} -&gt; {handoff.to}
+                </span>
+                <span className="text-[#9A9A9A] shrink-0 uppercase">
+                  [{handoff.domain}]
+                </span>
+              </div>
+              <span className="text-[#DDDDDD] truncate opacity-85 normal-case">
+                {handoff.action}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RightSingularityColumn() {
   const {
     singularity,
@@ -114,6 +238,8 @@ export function RightSingularityColumn() {
     setInspectorDrawerOpen,
     cortexNoteCount,
     secondBrainNotes,
+    synapticFeedAlerts,
+    openSecondBrainNoteReader,
     systemState,
   } = useKalinarStore();
   const [isMicActive, setIsMicActive] = useState(false);
@@ -648,30 +774,13 @@ export function RightSingularityColumn() {
 
             {/* 4. [synaptic_feed] */}
             <SingularityHudColumn.Block tag="synaptic_feed">
-              <div className="p-2.5 bg-[#000000] border border-[#1F232E] text-[10px] flex flex-col gap-1.5 font-mono tabular-nums">
-                {warRoomHandoffs.length === 0 ? (
-                  <span className="text-[#9A9A9A]">[STANDBY_READY] Nenhum handoff ativo</span>
-                ) : (
-                  warRoomHandoffs.slice(-4).map((handoff) => (
-                    <div
-                      key={handoff.id}
-                      className="flex flex-col gap-0.5 border-l border-[#8B5CF6] pl-2"
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[#00F0FF] truncate">
-                          {handoff.from} -&gt; {handoff.to}
-                        </span>
-                        <span className="text-[#9A9A9A] shrink-0 uppercase">
-                          [{handoff.domain}]
-                        </span>
-                      </div>
-                      <span className="text-[#DDDDDD] truncate opacity-85 normal-case">
-                        {handoff.action}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
+              <SynapticFeedStream
+                alerts={synapticFeedAlerts}
+                onOpenNote={(relativePath, title) =>
+                  void openSecondBrainNoteReader(relativePath, title)
+                }
+                warRoomHandoffs={warRoomHandoffs}
+              />
             </SingularityHudColumn.Block>
           </SingularityHudColumn.Root>
         </div>

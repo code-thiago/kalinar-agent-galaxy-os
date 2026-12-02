@@ -46,6 +46,7 @@ export function App() {
 
   useEffect(() => {
     void useKalinarStore.getState().hydrateFromGroundTruth();
+    const cleanupDaemonPush = useKalinarStore.getState().subscribeToDaemonPushAlerts();
 
     if (typeof window !== 'undefined' && (window as any).kalinarApi) {
       const api = (window as any).kalinarApi;
@@ -88,8 +89,12 @@ export function App() {
         cleanupVoice();
         cleanupTelemetry();
         cleanupAgent();
+        cleanupDaemonPush();
       };
     }
+    return () => {
+      cleanupDaemonPush();
+    };
   }, [updateSingularityTranscript]);
 
   const handleNoteSelect = (noteId: string, filePath?: string, title?: string) => {

@@ -8,6 +8,8 @@ import { create } from 'zustand';
 import {
   AgentNode,
   AgentStatus,
+  DaemonServerPushAlert,
+  DaemonServerPushAlertSchema,
   DiscoveredLlmProvider,
   FifoQueueItem,
   LlmModelId,
@@ -229,6 +231,7 @@ function createInitialStandbySnapshot(): {
   agents: AgentNode[];
   secondBrainNotes: SecondBrainVaultNote[];
   synapticBeams: SynapticBeam[];
+  synapticFeedAlerts: DaemonServerPushAlert[];
   commandLogs: CommandLogEntry[];
   fifoQueueItems: FifoQueueItem[];
   selectedAgentId: string | null;
@@ -255,6 +258,7 @@ function createInitialStandbySnapshot(): {
     agents: [],
     secondBrainNotes: [],
     synapticBeams: [],
+    synapticFeedAlerts: [],
     commandLogs: [],
     fifoQueueItems: [],
     selectedAgentId: null,
@@ -272,6 +276,7 @@ interface KalinarStoreState extends VisionBWorkspaceSlice, SovereignControlsSlic
   agents: AgentNode[];
   secondBrainNotes: SecondBrainVaultNote[];
   synapticBeams: SynapticBeam[];
+  synapticFeedAlerts: DaemonServerPushAlert[];
   commandLogs: CommandLogEntry[];
   fifoQueueItems: FifoQueueItem[];
   activeFilter: string;
@@ -337,6 +342,9 @@ interface KalinarStoreState extends VisionBWorkspaceSlice, SovereignControlsSlic
   updateAgentStep: (agentId: string, step: number, preview: string) => void;
   addAgent: (agent: AgentNode) => void;
   selectNote: (noteId: string | null) => void;
+  pushDaemonAlert: (alert: DaemonServerPushAlert) => void;
+  clearSynapticFeedAlerts: () => void;
+  subscribeToDaemonPushAlerts: () => () => void;
 }
 
 export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
@@ -1229,4 +1237,28 @@ export const useKalinarStore = create<KalinarStoreState>((set, get) => ({
         ...deriveGroundTruthMetrics(nextAgents, state.singularity),
       };
     }),
+
+  pushDaemonAlert: (alert) =>
+    set((state) => {
+      const parsed = DaemonServerPushAlertSchema.safeParse(alert);
+      if (!parsed.success) return state;
+      const next = [
+        parsed.data,
+        ...state.synapticFeedAlerts.filter((item) => item.id !== parsed.data.id),
+      ].slice(0, 50);
+      return { synapticFeedAlerts: next };
+    }),
+
+  clearSynapticFeedAlerts: () => set({ synapticFeedAlerts: [] }),
+
+  subscribeToDaemonPushAlerts: () => {
+    const bridge = getKalinarBridge();
+    if (!bridge || typeof bridge.onDaemonPushAlert !== 'function') {
+      return () => {};
+    }
+    const unsubscribe = bridge.onDaemonPushAlert((alert: DaemonServerPushAlert) => {
+      useKalinarStore.getState().pushDaemonAlert(alert);
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  },
 }));
