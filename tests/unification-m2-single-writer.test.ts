@@ -137,8 +137,9 @@ class EmbeddedDaemonIpcBridge {
     const start = performance.now();
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     const id = typeof parsed.id === 'string' ? parsed.id : undefined;
+    const valStart = performance.now();
     const validated = DaemonIpcEnvelopeSchema.parse(parsed);
-    const validationLatencyMs = Number((performance.now() - start).toFixed(4));
+    const validationLatencyMs = Number((performance.now() - valStart).toFixed(4));
     const payload = (validated.payload ?? {}) as Record<string, unknown>;
     const op = typeof payload.op === 'string' ? payload.op : '';
 
@@ -664,6 +665,14 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
       });
       await electronStore.getLastDispatchResult()!.ackPromise;
       electronStore.clearAgentFifoQueue('agent-warmup');
+      await electronStore.getLastDispatchResult()!.ackPromise;
+      electronStore.insertTelemetry({
+        task_id: 'CLI_EXEC',
+        event_type: 'TURN_START',
+        agent_name: 'agent-warmup',
+        payload: JSON.stringify({ warmup: true }),
+        latency_ms: 1,
+      });
       await electronStore.getLastDispatchResult()!.ackPromise;
 
       // 1. Telemetry mutation

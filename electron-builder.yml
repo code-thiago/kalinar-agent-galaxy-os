@@ -28,3 +28,8 @@ nsis:
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: Kalinar Galaxy OS
+
+publish:
+  - provider: github
+    owner: code-thiago
+    repo: kalinar-agent-galaxy-os

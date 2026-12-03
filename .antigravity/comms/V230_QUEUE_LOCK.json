@@ -1,4 +1,5 @@
 {
-  "currentOrder": 2,
-  "completedOrders": [1]
+  "currentOrder": 0,
+  "completedOrders": [1, 2, 3],
+  "status": "COMPLETED"
 }

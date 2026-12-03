@@ -1,6 +1,6 @@
 {
   "name": "kalinar-agent-galaxy-os",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "private": true,
   "main": "dist-electron/electron/main.js",
   "type": "module",
@@ -36,14 +36,5 @@
     "typescript": "^5.7.3",
     "vite": "^6.0.7",
     "vitest": "^3.0.2"
-  },
-  "build": {
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "code-thiago",
-        "repo": "kalinar-agent-galaxy-os"
-      }
-    ]
   }
 }
