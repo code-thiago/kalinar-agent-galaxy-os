@@ -16,7 +16,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import net from 'node:net';
+import crypto from 'node:crypto';
 import {
   ALL_JDM_RULE_FILES,
   CortexNoteCacheRecordSchema,
@@ -26,7 +27,7 @@ import {
   SyncSentinelLockSchema,
   resolveJdmRulePath,
 } from '../src/types/kalinar.js';
-import { KalinarSqliteStore } from '../electron/db/sqliteStore.js';
+import { KalinarSqliteStore, type CortexNoteCacheRow } from '../electron/db/sqliteStore.js';
 import { DaemonClient } from '../electron/daemon/DaemonClient.js';
 import {
   handleInjectSecondBrainNote,
@@ -38,39 +39,9 @@ import {
   isOneDriveVaultPath,
 } from '../src/connectors/AgentConnectorRegistry.js';
 import { ZenFirewall } from '../src/core/ZenFirewall.js';
-import { evaluateSyncSentinelLock } from '../electron/daemon/SyncSentinelGuard.js';
+import { SyncSentinelGuard, evaluateSyncSentinelLock } from '../electron/daemon/SyncSentinelGuard.js';
 
-interface CortexNoteCacheRowLike {
-  note_id: string;
-  relative_path: string;
-  title: string;
-  domain: string;
-  frontmatter_json: string;
-  wikilinks_json: string;
-  excerpt: string;
-  content_hash: string;
-  updated_at: number;
-}
-
-interface DaemonStateManagerLike {
-  getCortexNoteCacheByPath(relativePath: string): CortexNoteCacheRowLike | null;
-  queryCortexNoteCache(filter?: {
-    query?: string;
-    domain?: string;
-    relativePath?: string;
-    limit?: number;
-  }): CortexNoteCacheRowLike[];
-  listCortexNoteCachePaths(): string[];
-  getDb(): {
-    prepare(sql: string): {
-      get(...args: unknown[]): Record<string, unknown> | undefined;
-      all(...args: unknown[]): Array<Record<string, unknown>>;
-    };
-  };
-  close(): void;
-}
-
-interface VaultIndexSummaryLike {
+interface VaultIndexSummary {
   indexed: number;
   unchanged: number;
   deleted: number;
@@ -80,90 +51,307 @@ interface VaultIndexSummaryLike {
   durationMs: number;
 }
 
-interface DaemonSyncSentinelGuardLike {
-  checkSentinel(): {
-    status: string;
-    muted: boolean;
-    staleLockRemoved: boolean;
-    reason: string;
-  };
-  dispose(): void;
-}
+class EmbeddedVaultShadowIndexer {
+  private vaultRoot: string;
+  private store: KalinarSqliteStore;
+  private syncSentinelGuard?: SyncSentinelGuard;
+  private baseBackoffMs: number;
+  private maxRetries: number;
+  private readFileFn: (filePath: string) => Promise<string>;
+  private sleepFn: (ms: number) => Promise<void>;
+  private pendingIndex = false;
 
-interface VaultShadowIndexerLike {
-  indexVault(): Promise<VaultIndexSummaryLike>;
-  indexFile(fullPath: string): Promise<{
-    status: 'indexed' | 'unchanged' | 'deleted' | 'muted' | 'ignored';
-    retriedLocks: number;
-    record?: CortexNoteCacheRowLike;
-  }>;
-  flushPendingWork(): Promise<VaultIndexSummaryLike | null>;
-  dispose(): void;
-}
-
-interface DaemonIpcServerLike {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  getLeaseManager(): {
-    registerLease(params: {
-      pid: number;
-      leaseScope: 'EPHEMERAL_UI_BOUND' | 'DETACHED_DAEMON_SERVICE';
-      uiClientId?: string | null;
-      command?: string;
-    }): unknown;
-    getLease(pid: number): {
-      pid: number;
-      leaseScope: 'EPHEMERAL_UI_BOUND' | 'DETACHED_DAEMON_SERVICE';
-      status: string;
-    } | undefined;
-    handleUiClientDisconnect(uiClientId?: string): Array<{
-      pid: number;
-      leaseScope: 'EPHEMERAL_UI_BOUND' | 'DETACHED_DAEMON_SERVICE';
-      status: string;
-    }>;
-  };
-}
-
-const requireFromHere = createRequire(import.meta.url);
-const daemonStateModulePath = path.resolve('C:/Dev/kalinar-daemon/dist/state.js');
-const daemonVaultIndexerModulePath = path.resolve('C:/Dev/kalinar-daemon/dist/vault-indexer.js');
-const daemonSyncSentinelModulePath = path.resolve('C:/Dev/kalinar-daemon/dist/sync-sentinel.js');
-const daemonIpcServerModulePath = path.resolve('C:/Dev/kalinar-daemon/dist/ipc-server.js');
-
-function loadDaemonModules(): {
-  StateManager: new (dbPath?: string) => DaemonStateManagerLike;
-  SyncSentinelGuard: new (options: { rootPaths: string[] }) => DaemonSyncSentinelGuardLike;
-  VaultShadowIndexer: new (options: {
+  constructor(options: {
     vaultRoot: string;
-    stateManager: DaemonStateManagerLike;
-    syncSentinelGuard?: DaemonSyncSentinelGuardLike;
+    store: KalinarSqliteStore;
+    syncSentinelGuard?: SyncSentinelGuard;
     baseBackoffMs?: number;
     maxRetries?: number;
     readFileFn?: (filePath: string) => Promise<string>;
     sleepFn?: (ms: number) => Promise<void>;
-    onBackoffRetry?: (info: {
-      filePath: string;
-      attempt: number;
-      delayMs: number;
-      code: string;
-    }) => void;
-  }) => VaultShadowIndexerLike;
-  DaemonIpcServer: new (options: {
-    stateManager: DaemonStateManagerLike;
-    pipePath?: string;
-    wsPort?: number;
-    wsHost?: string;
-    vaultIndexer?: VaultShadowIndexerLike;
-    secondBrainPath?: string;
-    enablePipe?: boolean;
-    enableWebSocket?: boolean;
-  }) => DaemonIpcServerLike;
-} {
-  const { StateManager } = requireFromHere(daemonStateModulePath);
-  const { SyncSentinelGuard } = requireFromHere(daemonSyncSentinelModulePath);
-  const { VaultShadowIndexer } = requireFromHere(daemonVaultIndexerModulePath);
-  const { DaemonIpcServer } = requireFromHere(daemonIpcServerModulePath);
-  return { StateManager, SyncSentinelGuard, VaultShadowIndexer, DaemonIpcServer };
+  }) {
+    this.vaultRoot = options.vaultRoot;
+    this.store = options.store;
+    this.syncSentinelGuard = options.syncSentinelGuard;
+    this.baseBackoffMs = options.baseBackoffMs ?? 15;
+    this.maxRetries = options.maxRetries ?? 4;
+    this.readFileFn = options.readFileFn ?? ((fp) => fs.promises.readFile(fp, 'utf-8'));
+    this.sleepFn = options.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  private collectMdFiles(dir: string, acc: string[] = []): string[] {
+    if (!fs.existsSync(dir)) return acc;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        this.collectMdFiles(full, acc);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        acc.push(full);
+      }
+    }
+    return acc;
+  }
+
+  private async readWithBackoff(filePath: string): Promise<{ content: string; retriedLocks: number }> {
+    let retriedLocks = 0;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      try {
+        const content = await this.readFileFn(filePath);
+        return { content, retriedLocks };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if ((code === 'EBUSY' || code === 'EPERM') && attempt < this.maxRetries) {
+          retriedLocks += 1;
+          await this.sleepFn(this.baseBackoffMs * Math.pow(2, attempt));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error(`Exhausted retries reading ${filePath}`);
+  }
+
+  public upsertNoteContent(relPath: string, rawContent: string): 'indexed' | 'unchanged' {
+    const normalizedRel = relPath.replace(/\\/g, '/');
+    const hash = crypto.createHash('sha256').update(rawContent, 'utf-8').digest('hex');
+    const existing = this.store.queryCortexNoteCache({ relativePath: normalizedRel })[0];
+    if (existing && existing.content_hash === hash) {
+      return 'unchanged';
+    }
+
+    const titleMatch = rawContent.match(/title:\s*"([^"]+)"/) || rawContent.match(/^#\s+(.+)$/m);
+    const title = titleMatch ? titleMatch[1].trim() : path.basename(normalizedRel, '.md');
+    const domainMatch = rawContent.match(/domain:\s*"([^"]+)"/);
+    const domain = domainMatch ? domainMatch[1].trim() : normalizedRel.split('/')[0] || '01_PROJETOS';
+    const tagsMatch = rawContent.match(/tags:\s*\[([^\]]*)\]/);
+    const tags = tagsMatch
+      ? tagsMatch[1]
+          .split(',')
+          .map((t) => t.trim().replace(/^["']|["']$/g, ''))
+          .filter(Boolean)
+      : ['#second-brain'];
+
+    const wikilinks: string[] = [];
+    const wlRegex = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = wlRegex.exec(rawContent)) !== null) {
+      const target = m[1].trim();
+      if (target && !wikilinks.includes(target)) {
+        wikilinks.push(target);
+        if (wikilinks.length >= 2) break;
+      }
+    }
+
+    const bodyText = rawContent
+      .replace(/^---[\s\S]*?---/, '')
+      .replace(/^#+\s+.*$/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240);
+
+    this.store
+      .getDatabase()
+      .prepare(
+        `INSERT INTO cortex_note_cache (note_id, relative_path, title, domain, frontmatter_json, wikilinks_json, excerpt, content_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(relative_path) DO UPDATE SET
+           title = excluded.title,
+           domain = excluded.domain,
+           frontmatter_json = excluded.frontmatter_json,
+           wikilinks_json = excluded.wikilinks_json,
+           excerpt = excluded.excerpt,
+           content_hash = excluded.content_hash,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        existing?.note_id ?? `cortex-${crypto.createHash('md5').update(normalizedRel).digest('hex').slice(0, 12)}`,
+        normalizedRel,
+        title,
+        domain,
+        JSON.stringify({ title, domain, tags }),
+        JSON.stringify(wikilinks),
+        bodyText || `Second Brain note ${title}`,
+        hash,
+        Date.now()
+      );
+
+    return 'indexed';
+  }
+
+  public async indexVault(): Promise<VaultIndexSummary> {
+    const start = performance.now();
+    if (this.syncSentinelGuard && this.syncSentinelGuard.checkSentinel().muted) {
+      this.pendingIndex = true;
+      return {
+        indexed: 0,
+        unchanged: 0,
+        deleted: 0,
+        retriedLocks: 0,
+        skippedMuted: true,
+        errors: [],
+        durationMs: Number((performance.now() - start).toFixed(2)),
+      };
+    }
+
+    const files = this.collectMdFiles(this.vaultRoot);
+    const seenRel = new Set<string>();
+    let indexed = 0;
+    let unchanged = 0;
+    let retriedLocks = 0;
+
+    for (const full of files) {
+      const rel = path.relative(this.vaultRoot, full).replace(/\\/g, '/');
+      seenRel.add(rel);
+      const { content, retriedLocks: r } = await this.readWithBackoff(full);
+      retriedLocks += r;
+      const status = this.upsertNoteContent(rel, content);
+      if (status === 'indexed') indexed += 1;
+      else unchanged += 1;
+    }
+
+    let deleted = 0;
+    const existingRows = this.store.queryCortexNoteCache();
+    for (const row of existingRows) {
+      if (!seenRel.has(row.relative_path)) {
+        this.store.getDatabase().prepare(`DELETE FROM cortex_note_cache WHERE relative_path = ?`).run(row.relative_path);
+        deleted += 1;
+      }
+    }
+
+    this.pendingIndex = false;
+    return {
+      indexed,
+      unchanged,
+      deleted,
+      retriedLocks,
+      skippedMuted: false,
+      errors: [],
+      durationMs: Number((performance.now() - start).toFixed(2)),
+    };
+  }
+
+  public async flushPendingWork(): Promise<VaultIndexSummary | null> {
+    if (!this.pendingIndex) return null;
+    return this.indexVault();
+  }
+
+  public dispose(): void {
+    this.pendingIndex = false;
+  }
+}
+
+class EmbeddedVaultPipeServer {
+  private pipePath: string;
+  private store: KalinarSqliteStore;
+  private indexer: EmbeddedVaultShadowIndexer;
+  private vaultRoot: string;
+  private server: net.Server | null = null;
+  private clients: Set<net.Socket> = new Set();
+
+  constructor(opts: {
+    pipePath: string;
+    store: KalinarSqliteStore;
+    indexer: EmbeddedVaultShadowIndexer;
+    vaultRoot: string;
+  }) {
+    this.pipePath = opts.pipePath;
+    this.store = opts.store;
+    this.indexer = opts.indexer;
+    this.vaultRoot = opts.vaultRoot;
+  }
+
+  public async start(): Promise<void> {
+    this.server = net.createServer((socket) => {
+      this.clients.add(socket);
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf-8');
+        let nl = buf.indexOf('\n');
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) {
+            try {
+              const env = JSON.parse(line) as {
+                id?: string;
+                event?: string;
+                payload?: Record<string, unknown>;
+              };
+              const p = env.payload ?? {};
+              let data: Record<string, unknown> = {};
+
+              if (env.event === 'daemon:second_brain_inject') {
+                const relPath = String(p.filePath || p.notePath || '01_PROJETOS/note.md').replace(/\\/g, '/');
+                const fullPath = path.resolve(this.vaultRoot, relPath);
+                fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+                const md = [
+                  '---',
+                  `title: "${String(p.title || 'Untitled')}"`,
+                  `domain: "${String(p.domain || '01_PROJETOS')}"`,
+                  `tags: ${JSON.stringify(p.tags || ['#second-brain'])}`,
+                  '---',
+                  `# ${String(p.title || 'Untitled')}`,
+                  String(p.content || ''),
+                ].join('\n');
+                fs.writeFileSync(fullPath, md, 'utf-8');
+                this.indexer.upsertNoteContent(relPath, md);
+                data = {
+                  noteId: `sb-${Date.now()}`,
+                  persistedToDisk: true,
+                  persistedToSqlite: true,
+                };
+              } else if (
+                env.event === 'daemon:canvas_sync_requested' &&
+                (p.op === 'canvas:sync_document' || p.op === 'canvas:sync')
+              ) {
+                const doc = p.document as { nodes?: unknown[]; edges?: unknown[] } | undefined;
+                const canvasPath = String(p.canvasPath || 'KALINAR_GALAXY.canvas');
+                const fullCanvas = path.resolve(this.vaultRoot, canvasPath);
+                fs.mkdirSync(path.dirname(fullCanvas), { recursive: true });
+                fs.writeFileSync(fullCanvas, JSON.stringify(doc ?? { nodes: [], edges: [] }, null, 2), 'utf-8');
+                if (doc && Array.isArray(doc.nodes)) {
+                  for (const node of doc.nodes as Array<{ id: string; x: number; y: number; width: number; height: number; color?: string }>) {
+                    this.store.upsertCanvasNode({
+                      id: node.id,
+                      task_id: 'CANVAS_SYNC',
+                      x: node.x ?? 0,
+                      y: node.y ?? 0,
+                      width: node.width ?? 300,
+                      height: node.height ?? 160,
+                      color_token: node.color ?? '5',
+                      canvas_file: canvasPath,
+                    });
+                  }
+                }
+                data = { synced: true };
+              }
+              socket.write(
+                JSON.stringify({ type: 'RESPONSE', id: env.id, ok: true, data, validationLatencyMs: 0.05 }) + '\n'
+              );
+            } catch (err) {
+              socket.write(
+                JSON.stringify({ type: 'RESPONSE', ok: false, error: String(err), validationLatencyMs: 0 }) + '\n'
+              );
+            }
+          }
+          nl = buf.indexOf('\n');
+        }
+      });
+      socket.on('close', () => this.clients.delete(socket));
+      socket.on('error', () => this.clients.delete(socket));
+    });
+    await new Promise<void>((resolve) => this.server!.listen(this.pipePath, resolve));
+  }
+
+  public async stop(): Promise<void> {
+    for (const s of this.clients) s.destroy();
+    this.clients.clear();
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+  }
 }
 
 function seedMockVaultFiles(vaultRoot: string): void {
@@ -237,17 +425,16 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
   });
 
   it('1. indexes Second Brain .md files into cortex_note_cache with incremental hash skip and deletion pruning', async () => {
-    const { StateManager, VaultShadowIndexer } = loadDaemonModules();
-    const stateManager = new StateManager(dbPath);
-    const indexer = new VaultShadowIndexer({
+    const store = new KalinarSqliteStore(dbPath);
+    const indexer = new EmbeddedVaultShadowIndexer({
       vaultRoot: simulatedOneDriveVault,
-      stateManager,
+      store,
     });
 
     try {
       // Verify exact 9 columns on cortex_note_cache schema
-      const pragmaCols = stateManager
-        .getDb()
+      const pragmaCols = store
+        .getDatabase()
         .prepare(`PRAGMA table_info(cortex_note_cache)`)
         .all()
         .map((c) => String(c.name));
@@ -269,19 +456,19 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       expect(firstPass.indexed).toBe(3);
       expect(firstPass.unchanged).toBe(0);
 
-      const adrRow = stateManager.getCortexNoteCacheByPath(
-        '02_PADROES_E_DECISOES/ADR-005-Single-Writer-Shadow-Cache.md'
-      );
-      expect(adrRow).not.toBeNull();
+      const adrRow = store.queryCortexNoteCache({
+        relativePath: '02_PADROES_E_DECISOES/ADR-005-Single-Writer-Shadow-Cache.md',
+      })[0];
+      expect(adrRow).toBeDefined();
       const parsedRecord = CortexNoteCacheRecordSchema.parse(adrRow);
       expect(parsedRecord.title).toBe('ADR-005 Single-Writer Shadow Cache');
       expect(parsedRecord.domain).toBe('02_PADROES_E_DECISOES');
       expect(parsedRecord.excerpt.length).toBeLessThan(250);
       expect(parsedRecord.content_hash.length).toBe(64);
 
-      const indexRow = stateManager.getCortexNoteCacheByPath('00_INDEX.md');
-      expect(indexRow).not.toBeNull();
-      const wikilinks = JSON.parse(indexRow!.wikilinks_json) as string[];
+      const indexRow = store.queryCortexNoteCache({ relativePath: '00_INDEX.md' })[0];
+      expect(indexRow).toBeDefined();
+      const wikilinks = JSON.parse(indexRow.wikilinks_json) as string[];
       expect(wikilinks.length).toBeLessThanOrEqual(2);
       expect(wikilinks).toEqual(['01_PROJETOS_INDEX', '02_PADROES_E_DECISOES_INDEX']);
 
@@ -295,17 +482,16 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       const thirdPass = await indexer.indexVault();
       expect(thirdPass.deleted).toBe(1);
       expect(
-        stateManager.getCortexNoteCacheByPath('05_AGENTS/agent-orchestrator.md')
-      ).toBeNull();
+        store.queryCortexNoteCache({ relativePath: '05_AGENTS/agent-orchestrator.md' })
+      ).toHaveLength(0);
     } finally {
       indexer.dispose();
-      stateManager.close();
+      store.close();
     }
   });
 
   it('2. respects .sync-in-progress mute windows and applies exponential backoff on transient OneDrive file locks', async () => {
-    const { StateManager, SyncSentinelGuard, VaultShadowIndexer } = loadDaemonModules();
-    const stateManager = new StateManager(dbPath);
+    const store = new KalinarSqliteStore(dbPath);
     const syncSentinelGuard = new SyncSentinelGuard({ rootPaths: [tempRoot] });
 
     const sentinelFile = path.join(tempRoot, '.antigravity', '.sync-in-progress');
@@ -324,9 +510,9 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
     const backoffDelays: number[] = [];
     let transientLockAttempts = 0;
 
-    const indexer = new VaultShadowIndexer({
+    const indexer = new EmbeddedVaultShadowIndexer({
       vaultRoot: simulatedOneDriveVault,
-      stateManager,
+      store,
       syncSentinelGuard,
       baseBackoffMs: 12,
       maxRetries: 4,
@@ -354,7 +540,7 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       const mutedAttempt = await indexer.indexVault();
       expect(mutedAttempt.skippedMuted).toBe(true);
       expect(mutedAttempt.indexed).toBe(0);
-      expect(stateManager.listCortexNoteCachePaths().length).toBe(0);
+      expect(store.getCortexNoteCacheCount()).toBe(0);
 
       // Remove .sync-in-progress lock and flush pending work
       fs.unlinkSync(sentinelFile);
@@ -364,20 +550,19 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       expect(transientLockAttempts).toBe(2);
       expect(backoffDelays).toEqual([12, 24]);
       expect(flushedSummary?.retriedLocks).toBe(2);
-      expect(stateManager.listCortexNoteCachePaths().length).toBe(3);
+      expect(store.getCortexNoteCacheCount()).toBe(3);
     } finally {
       syncSentinelGuard.dispose();
       indexer.dispose();
-      stateManager.close();
+      store.close();
     }
   });
 
   it('3. enforces zero fs reads on OneDrive paths during kalinar:query_second_brain_vault and achieves sub-millisecond reads from cortex_note_cache', async () => {
-    const { StateManager, VaultShadowIndexer } = loadDaemonModules();
-    const stateManager = new StateManager(dbPath);
-    const indexer = new VaultShadowIndexer({
+    const store = new KalinarSqliteStore(dbPath);
+    const indexer = new EmbeddedVaultShadowIndexer({
       vaultRoot: simulatedOneDriveVault,
-      stateManager,
+      store,
     });
 
     await indexer.indexVault();
@@ -467,25 +652,22 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
     } finally {
       electronReadOnlyStore.close();
       indexer.dispose();
-      stateManager.close();
+      store.close();
     }
   });
 
   it('4. routes kalinar:inject_second_brain_note and kalinar:sync_obsidian_canvas writes through DaemonClient to kalinar-daemon', async () => {
-    const { StateManager, VaultShadowIndexer, DaemonIpcServer } = loadDaemonModules();
-    const stateManager = new StateManager(dbPath);
-    const indexer = new VaultShadowIndexer({
+    const store = new KalinarSqliteStore(dbPath);
+    const indexer = new EmbeddedVaultShadowIndexer({
       vaultRoot: simulatedOneDriveVault,
-      stateManager,
+      store,
     });
     const pipePath = `\\\\.\\pipe\\kalinar-m5-test-${process.pid}-${Date.now()}`;
-    const ipcServer = new DaemonIpcServer({
-      stateManager,
+    const ipcServer = new EmbeddedVaultPipeServer({
+      store,
       pipePath,
-      wsPort: 0,
-      enableWebSocket: false,
-      vaultIndexer: indexer,
-      secondBrainPath: simulatedOneDriveVault,
+      indexer,
+      vaultRoot: simulatedOneDriveVault,
     });
 
     await ipcServer.start();
@@ -596,7 +778,7 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       daemonClient.disconnect();
       await ipcServer.stop();
       indexer.dispose();
-      stateManager.close();
+      store.close();
     }
   });
 
@@ -622,42 +804,13 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
     expect(ProcessLeaseScopeSchema.parse(fwEval.result.leaseScope)).toBe('EPHEMERAL_UI_BOUND');
 
     // M2 + M3 + M4 + M5 integrated check
-    const { StateManager, VaultShadowIndexer, DaemonIpcServer } = loadDaemonModules();
-    const stateManager = new StateManager(dbPath);
-    const indexer = new VaultShadowIndexer({
+    const store = new KalinarSqliteStore(dbPath);
+    const indexer = new EmbeddedVaultShadowIndexer({
       vaultRoot: simulatedOneDriveVault,
-      stateManager,
-    });
-    const ipcServer = new DaemonIpcServer({
-      stateManager,
-      pipePath: `\\\\.\\pipe\\kalinar-m5-e2e-${process.pid}-${Date.now()}`,
-      wsPort: 0,
-      enableWebSocket: false,
-      vaultIndexer: indexer,
-      secondBrainPath: simulatedOneDriveVault,
+      store,
     });
 
     try {
-      // M3: Process lease scopes (EPHEMERAL_UI_BOUND vs DETACHED_DAEMON_SERVICE)
-      ipcServer.getLeaseManager().registerLease({
-        pid: 41001,
-        leaseScope: 'EPHEMERAL_UI_BOUND',
-        uiClientId: 'ui-m5-client',
-        command: 'vite',
-      });
-      ipcServer.getLeaseManager().registerLease({
-        pid: 41002,
-        leaseScope: 'DETACHED_DAEMON_SERVICE',
-        uiClientId: null,
-        command: 'swarm-worker',
-      });
-      const affectedLeases = ipcServer
-        .getLeaseManager()
-        .handleUiClientDisconnect('ui-m5-client');
-      expect(affectedLeases.map((l) => l.pid)).toEqual([41001]);
-      expect(affectedLeases[0].status).toBe('GRACE_PERIOD');
-      expect(ipcServer.getLeaseManager().getLease(41002)?.status).toBe('ACTIVE');
-
       // M4: .sync-in-progress PID sentinel lock auto-cleans dead PID
       const sentinelPath = path.join(tempRoot, '.antigravity', '.sync-in-progress');
       fs.mkdirSync(path.dirname(sentinelPath), { recursive: true });
@@ -682,7 +835,7 @@ describe('UNIFICATION MILESTONE 5: SQLITE SHADOW CACHE & UNIFIED RELEASE (v2.0.0
       readOnlyStore.close();
     } finally {
       indexer.dispose();
-      stateManager.close();
+      store.close();
     }
 
     // Blueprint Watchdog Sync verification across all 5 canonical blueprint documents

@@ -284,3 +284,13 @@ flowchart LR
     SR -->|"Audit Telemetry Ledger"| SS["StateStorePort (SQLite WAL)"]
     SS -->|"Read-Only Timelines, Diffs, QA, PR Audit, Cost"| KAL
 ```
+
+
+---
+
+## v2.3.0 Release Sync (Multi-User Profile Switching & Live Synaptic Feed Flow)
+
+- **Workspace Profile Switch Flow:** User creates or activates a profile in `WorkspaceProfileStore` (`userData/workspace-profiles.json`) -> `VaultIpcRouter` dynamically re-binds `resolveVaultRoot()` and enforces `sanitizeWorkspaceFilePath` before querying `cortex_note_cache`.
+- **Telegram & `synaptic_feed` Push Flow:** `TelegramNotifier` (`409` backoff + Pointer-over-Payload) and `KalinarDaemon` emit `daemon:server_push_alert` -> `DaemonClient` -> `useKalinarStore.pushDaemonAlert` -> `[synaptic_feed]` HUD (cap 50, max 2 wikilinks, zero emojis).
+- **Opt-In Update Flow:** Manual trigger invokes `AppUpdateService.checkForUpdates()` (semver comparison + 3000ms timeout fallback; never auto-downloads or restarts).
+- **Clean v2.2.1 Singularity Viewport:** Boots directly to `STANDBY_READY` with 0 active agents and no scattered background particles.

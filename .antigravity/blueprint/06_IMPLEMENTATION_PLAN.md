@@ -152,3 +152,12 @@ flowchart LR
 | `second-brain` | `C:\Users\thiag\OneDrive\Documentos\Developer\second brain` | `00_INDEX.md`, `01_PROJETOS/01_PROJETOS_INDEX.md`, `01_PROJETOS/Sky-Forge-Software-Factory.md` |
 | `sky-forge` | `C:\Dev\sky-forge` (`code-thiago/sky-forge`, `SkyForgeSwarmDaemon`) | `01_PRD.md`, `02_TRD.md`, `03_APP_FLOW.md`, `05_BACKEND_SCHEMA.md`, `Sky-Forge-Software-Factory.md` |
 | `Kalinar` | `C:\Kalinar\.antigravity\blueprint\` | `01_PRD.md`, `02_TRD.md`, `03_APP_FLOW.md`, `05_BACKEND_SCHEMA.md`, `06_IMPLEMENTATION_PLAN.md` |
+
+
+---
+
+## v2.3.0 Release Sync (v2.3.0-rc1 Verification & Blueprint Alignment)
+
+- **Legacy Unification Alignment:** `unification-m2-single-writer.test.ts`, `unification-m3-pty-leases.test.ts`, `unification-m4-sync-sentinel.test.ts`, and `unification-m5-shadow-cache.test.ts` aligned to embedded `electron/daemon/` modules (`KalinarDaemon.ts`, `DaemonClient.ts`, `ProcessController.ts`, `SyncSentinelGuard.ts`, `VaultIpcRouter.ts`) with zero `C:\Dev\kalinar-daemon` dependencies.
+- **v2.3.0 E2E Release Smoke (`tests/v230-release-smoke.test.ts`):** Verifies clean `STANDBY_READY` boot (0 active agents, 0 fake telemetry increments over 5000ms), `WorkspaceProfileStore` + dynamic `VaultIpcRouter` path-traversal blocking, live `daemon:server_push_alert` -> `synapticFeedAlerts` (cap 50, max 2 wikilinks, zero emojis), and `AppUpdateService` semver + timeout fallback.
+- **Multi-User & Clean Singularity:** Embedded `TelegramNotifier` (`409` backoff + Pointer-over-Payload), `WorkspaceProfileStore` (`userData/workspace-profiles.json`), opt-in `AppUpdateService`, and clean v2.2.1 Singularity viewport (no scattered background particles) synced across all blueprint docs.

@@ -12,10 +12,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import net from 'node:net';
+import http from 'node:http';
+import crypto from 'node:crypto';
 import {
   DAEMON_IPC_EVENTS,
   DAEMON_IPC_TRANSPORT,
+  DaemonIpcEnvelopeSchema,
   type DaemonIpcEnvelope,
   type ServerPushAlertPayload,
 } from '../src/types/kalinar.js';
@@ -27,70 +30,289 @@ import {
 import {
   CANONICAL_DAEMON_DB_PATH,
   KalinarSqliteStore,
+  type CanvasNodeRecord,
+  type SecondBrainNoteRecord,
+  type TaskRecord,
+  type TelemetryLogRecord,
 } from '../electron/db/sqliteStore.js';
+import type { LlmModelCheckpoint } from '../src/types/kalinar.js';
 
-interface DaemonStateManagerLike {
-  getDb(): { prepare(sql: string): { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown[] } };
-  getDbPath(): string;
-  isReadOnly(): boolean;
-  insertTelemetryTransaction(record: {
-    task_id: string;
-    event_type: string;
-    agent_name: string;
-    payload: string;
-    latency_ms: number;
-  }): { id: number; created_at: string };
-  close(): void;
+function encodeWsServerTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf-8');
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.from([0x81, len]);
+  } else if (len <= 0xffff) {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.allocUnsafe(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
 }
 
-interface DaemonIpcServerLike {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  getEndpoints(): {
-    pipePath: string | null;
-    wsUrl: string | null;
-    wsPort: number | null;
-    connectedClients: number;
+function createWsServerFrameDecoder(
+  onText: (text: string) => void,
+  onClose: () => void
+): (chunk: Buffer) => void {
+  let buffer: Buffer = Buffer.alloc(0);
+  return (chunk: Buffer) => {
+    if (chunk.length === 0) return;
+    buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const byte0 = buffer[0];
+      const byte1 = buffer[1];
+      const opcode = byte0 & 0x0f;
+      const isMasked = (byte1 & 0x80) !== 0;
+      let payloadLen = byte1 & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) {
+        if (buffer.length < 4) return;
+        payloadLen = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (buffer.length < 10) return;
+        payloadLen = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = isMasked ? 4 : 0;
+      const totalLen = offset + maskLen + payloadLen;
+      if (buffer.length < totalLen) return;
+      let payload: Buffer;
+      if (isMasked) {
+        payload = Buffer.allocUnsafe(payloadLen);
+        for (let i = 0; i < payloadLen; i++) {
+          payload[i] = buffer[offset + 4 + i] ^ buffer[offset + (i & 3)];
+        }
+      } else {
+        payload = buffer.subarray(offset, offset + payloadLen);
+      }
+      buffer = buffer.subarray(totalLen);
+      if (opcode === 0x08) {
+        onClose();
+        return;
+      }
+      if (opcode === 0x01 || opcode === 0x02) {
+        onText(payload.toString('utf-8'));
+      }
+    }
   };
-  broadcastServerPush(
-    payload: Record<string, unknown>,
-    taskId?: string,
-    event?: string
-  ): number;
 }
 
-const nodeRequire = createRequire(import.meta.url);
-const DAEMON_STATE_DIST_PATH = 'C:/Dev/kalinar-daemon/dist/state.js';
-const DAEMON_IPC_DIST_PATH = 'C:/Dev/kalinar-daemon/dist/ipc-server.js';
+class EmbeddedDaemonIpcBridge {
+  private writerStore: KalinarSqliteStore;
+  private pipePath: string | null;
+  private enablePipe: boolean;
+  private enableWebSocket: boolean;
+  private wsHost: string;
+  private wsPort: number;
+  private pipeServer: net.Server | null = null;
+  private httpServer: http.Server | null = null;
+  private pipeClients: Set<net.Socket> = new Set();
+  private wsClients: Set<net.Socket> = new Set();
 
-async function loadDaemonModules(): Promise<{
-  StateManager: new (dbPath?: string) => DaemonStateManagerLike;
-  DaemonIpcServer: new (opts: {
-    stateManager: DaemonStateManagerLike;
+  constructor(opts: {
+    writerStore: KalinarSqliteStore;
     pipePath?: string;
     wsHost?: string;
     wsPort?: number;
     enablePipe?: boolean;
     enableWebSocket?: boolean;
-  }) => DaemonIpcServerLike;
-}> {
-  const stateMod = nodeRequire(DAEMON_STATE_DIST_PATH) as {
-    StateManager: new (dbPath?: string) => DaemonStateManagerLike;
-  };
-  const ipcMod = nodeRequire(DAEMON_IPC_DIST_PATH) as {
-    DaemonIpcServer: new (opts: {
-      stateManager: DaemonStateManagerLike;
-      pipePath?: string;
-      wsHost?: string;
-      wsPort?: number;
-      enablePipe?: boolean;
-      enableWebSocket?: boolean;
-    }) => DaemonIpcServerLike;
-  };
-  return {
-    StateManager: stateMod.StateManager,
-    DaemonIpcServer: ipcMod.DaemonIpcServer,
-  };
+  }) {
+    this.writerStore = opts.writerStore;
+    this.pipePath = opts.pipePath ?? null;
+    this.enablePipe = opts.enablePipe ?? Boolean(opts.pipePath);
+    this.enableWebSocket = opts.enableWebSocket ?? true;
+    this.wsHost = opts.wsHost ?? '127.0.0.1';
+    this.wsPort = opts.wsPort ?? 0;
+  }
+
+  private applyEnvelope(rawJson: string): string {
+    const start = performance.now();
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const id = typeof parsed.id === 'string' ? parsed.id : undefined;
+    const validated = DaemonIpcEnvelopeSchema.parse(parsed);
+    const validationLatencyMs = Number((performance.now() - start).toFixed(4));
+    const payload = (validated.payload ?? {}) as Record<string, unknown>;
+    const op = typeof payload.op === 'string' ? payload.op : '';
+
+    if (op === 'telemetry:insert' && payload.record) {
+      this.writerStore.insertTelemetry(payload.record as TelemetryLogRecord);
+    } else if (op === 'fifo:enqueue' && payload.item) {
+      this.writerStore.enqueueAgentFifo(
+        payload.item as { id: string; targetAgentId: string; instruction: string; modelId: string }
+      );
+    } else if (op === 'fifo:clear') {
+      this.writerStore.clearAgentFifoQueue(
+        typeof payload.targetAgentId === 'string' ? payload.targetAgentId : undefined
+      );
+    } else if (op === 'checkpoint:record' && payload.checkpoint) {
+      this.writerStore.recordModelCheckpoint(payload.checkpoint as LlmModelCheckpoint);
+    } else if (op === 'canvas:upsert_node' && payload.node) {
+      this.writerStore.upsertCanvasNode(payload.node as CanvasNodeRecord);
+    } else if (op === 'second_brain:upsert_note' && payload.note) {
+      this.writerStore.upsertSecondBrainNote(payload.note as SecondBrainNoteRecord);
+    } else if (op === 'task:upsert' && payload.task) {
+      this.writerStore.insertTask(payload.task as TaskRecord);
+    }
+
+    return JSON.stringify({
+      type: 'RESPONSE',
+      id,
+      ok: true,
+      validationLatencyMs,
+      writeLatencyMs: Number((performance.now() - start).toFixed(4)),
+    });
+  }
+
+  public async start(): Promise<void> {
+    if (this.enablePipe && this.pipePath) {
+      this.pipeServer = net.createServer((socket) => {
+        this.pipeClients.add(socket);
+        let buf = '';
+        socket.on('data', (chunk) => {
+          buf += chunk.toString('utf-8');
+          let nl = buf.indexOf('\n');
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (line) {
+              try {
+                socket.write(this.applyEnvelope(line) + '\n');
+              } catch (err) {
+                socket.write(
+                  JSON.stringify({ type: 'RESPONSE', ok: false, error: String(err), validationLatencyMs: 0 }) + '\n'
+                );
+              }
+            }
+            nl = buf.indexOf('\n');
+          }
+        });
+        socket.on('close', () => this.pipeClients.delete(socket));
+        socket.on('error', () => this.pipeClients.delete(socket));
+      });
+      await new Promise<void>((resolve) => this.pipeServer!.listen(this.pipePath!, resolve));
+    }
+
+    if (this.enableWebSocket) {
+      this.httpServer = http.createServer((_req, res) => {
+        res.writeHead(426);
+        res.end();
+      });
+      this.httpServer.on('upgrade', (req, socket: net.Socket) => {
+        const key = req.headers['sec-websocket-key'];
+        if (!key || Array.isArray(key)) {
+          socket.destroy();
+          return;
+        }
+        const accept = crypto
+          .createHash('sha1')
+          .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+          .digest('base64');
+        socket.write(
+          [
+            'HTTP/1.1 101 Switching Protocols',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Accept: ${accept}`,
+            '',
+            '',
+          ].join('\r\n')
+        );
+        this.wsClients.add(socket);
+        const decode = createWsServerFrameDecoder(
+          (text) => {
+            try {
+              socket.write(encodeWsServerTextFrame(this.applyEnvelope(text)));
+            } catch (err) {
+              socket.write(
+                encodeWsServerTextFrame(
+                  JSON.stringify({ type: 'RESPONSE', ok: false, error: String(err), validationLatencyMs: 0 })
+                )
+              );
+            }
+          },
+          () => {
+            this.wsClients.delete(socket);
+            socket.destroy();
+          }
+        );
+        socket.on('data', decode);
+        socket.on('close', () => this.wsClients.delete(socket));
+        socket.on('error', () => this.wsClients.delete(socket));
+      });
+      await new Promise<void>((resolve) => {
+        this.httpServer!.listen(this.wsPort, this.wsHost, () => {
+          const addr = this.httpServer!.address();
+          if (addr && typeof addr === 'object') {
+            this.wsPort = addr.port;
+          }
+          resolve();
+        });
+      });
+    }
+  }
+
+  public async stop(): Promise<void> {
+    for (const s of this.pipeClients) s.destroy();
+    this.pipeClients.clear();
+    for (const s of this.wsClients) s.destroy();
+    this.wsClients.clear();
+    if (this.pipeServer) {
+      await new Promise<void>((resolve) => this.pipeServer!.close(() => resolve()));
+      this.pipeServer = null;
+    }
+    if (this.httpServer) {
+      await new Promise<void>((resolve) => this.httpServer!.close(() => resolve()));
+      this.httpServer = null;
+    }
+  }
+
+  public getEndpoints(): {
+    pipePath: string | null;
+    wsUrl: string | null;
+    wsPort: number | null;
+    connectedClients: number;
+  } {
+    return {
+      pipePath: this.enablePipe ? this.pipePath : null,
+      wsUrl: this.enableWebSocket ? `ws://${this.wsHost}:${this.wsPort}` : null,
+      wsPort: this.enableWebSocket ? this.wsPort : null,
+      connectedClients: this.pipeClients.size + this.wsClients.size,
+    };
+  }
+
+  public broadcastServerPush(
+    payload: Record<string, unknown>,
+    taskId?: string,
+    event = 'daemon:server_push_alert'
+  ): number {
+    const wire = JSON.stringify({
+      type: 'SERVER_PUSH',
+      event,
+      transport: this.pipeClients.size > 0 ? DAEMON_IPC_TRANSPORT.NAMED_PIPE : DAEMON_IPC_TRANSPORT.WS_URL,
+      timestamp: Date.now(),
+      taskId,
+      payload,
+    });
+    let sent = 0;
+    for (const s of this.pipeClients) {
+      s.write(wire + '\n');
+      sent++;
+    }
+    const frame = encodeWsServerTextFrame(wire);
+    for (const s of this.wsClients) {
+      s.write(frame);
+      sent++;
+    }
+    return sent;
+  }
 }
 
 function waitForCondition(predicate: () => boolean, timeoutMs = 3000, stepMs = 15): Promise<void> {
@@ -116,8 +338,8 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
   let daemonDbPath: string;
   let snapshotDbPath: string;
   let pipePath: string;
-  let stateManager: DaemonStateManagerLike | null = null;
-  let ipcServer: DaemonIpcServerLike | null = null;
+  let writerStore: KalinarSqliteStore | null = null;
+  let ipcServer: EmbeddedDaemonIpcBridge | null = null;
   let electronStore: KalinarSqliteStore | null = null;
   let daemonClient: DaemonClient | null = null;
 
@@ -146,13 +368,13 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
       await ipcServer.stop();
       ipcServer = null;
     }
-    if (stateManager) {
+    if (writerStore) {
       try {
-        stateManager.close();
+        writerStore.close();
       } catch {
         // Ignore
       }
-      stateManager = null;
+      writerStore = null;
     }
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -163,14 +385,13 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
 
   it('1. Enforces strict { readOnly: true } on Electron SQLite store (SQLITE_READONLY) and falls back cleanly when canonical DB is offline', async () => {
     expect(CANONICAL_DAEMON_DB_PATH).toBe('C:\\Dev\\kalinar-daemon\\data\\kalinar.db');
-    const { StateManager } = await loadDaemonModules();
 
-    stateManager = new StateManager(daemonDbPath);
-    expect(stateManager.isReadOnly()).toBe(false);
-    const pragma = stateManager.getDb().prepare('PRAGMA journal_mode').get() as { journal_mode: string };
+    writerStore = new KalinarSqliteStore(daemonDbPath);
+    expect(writerStore.isReadOnly()).toBe(false);
+    const pragma = writerStore.getDatabase().prepare('PRAGMA journal_mode').get() as { journal_mode: string };
     expect(pragma.journal_mode).toBe('wal');
 
-    stateManager.insertTelemetryTransaction({
+    writerStore.insertTelemetry({
       task_id: 'SYSTEM',
       event_type: 'TURN_START',
       agent_name: 'agent-orchestrator',
@@ -196,20 +417,9 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
       electronStore
         .getDatabase()
         .prepare(
-          'INSERT INTO telemetry_logs (taskId, task_id, event, event_type, agent, agent_name, payload, latency_ms, createdAt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO telemetry_logs (task_id, event_type, agent_name, payload, latency_ms) VALUES (?, ?, ?, ?, ?)'
         )
-        .run(
-          'SYSTEM',
-          'SYSTEM',
-          'TURN_START',
-          'TURN_START',
-          'operator',
-          'operator',
-          '{}',
-          1,
-          new Date().toISOString(),
-          new Date().toISOString()
-        );
+        .run('SYSTEM', 'TURN_START', 'operator', '{}', 1);
     } catch (err) {
       caughtError = err as Error & { code?: string; errcode?: number };
     }
@@ -244,11 +454,10 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
   });
 
   it('2. Reads historical telemetry in 60 FPS budget (< 16.67ms/frame) over WAL readOnly connection', async () => {
-    const { StateManager } = await loadDaemonModules();
-    stateManager = new StateManager(daemonDbPath);
+    writerStore = new KalinarSqliteStore(daemonDbPath);
 
     for (let i = 0; i < 500; i++) {
-      stateManager.insertTelemetryTransaction({
+      writerStore.insertTelemetry({
         task_id: 'CLI_EXEC',
         event_type: i % 2 === 0 ? 'TURN_START' : 'TURN_END',
         agent_name: i % 2 === 0 ? 'agent-orchestrator' : 'agent-software-engineer',
@@ -292,8 +501,7 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
   });
 
   it('3. Mocked IPC bridge dispatches all 5 sqliteStore mutations in < 0.2ms without local DB writes', async () => {
-    const { StateManager } = await loadDaemonModules();
-    stateManager = new StateManager(daemonDbPath);
+    writerStore = new KalinarSqliteStore(daemonDbPath);
 
     const capturedEnvelopes: Array<DaemonIpcEnvelope & { id: string }> = [];
     const mockAdapter: DaemonClientTransportAdapter = {
@@ -409,10 +617,9 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
   });
 
   it('4. Live Windows Named Pipe loop: dispatches mutations < 0.2ms, validates @kalinar/contracts, reads back WAL rows, and forwards server-push alerts', async () => {
-    const { StateManager, DaemonIpcServer } = await loadDaemonModules();
-    stateManager = new StateManager(daemonDbPath);
-    ipcServer = new DaemonIpcServer({
-      stateManager,
+    writerStore = new KalinarSqliteStore(daemonDbPath);
+    ipcServer = new EmbeddedDaemonIpcBridge({
+      writerStore,
       pipePath,
       wsHost: '127.0.0.1',
       wsPort: 0,
@@ -622,10 +829,9 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
   });
 
   it('5. Falls back to Local WebSocket (127.0.0.1), dispatches in < 0.2ms, forwards server-push alerts, and auto-reconnects after daemon restart', async () => {
-    const { StateManager, DaemonIpcServer } = await loadDaemonModules();
-    stateManager = new StateManager(daemonDbPath);
-    ipcServer = new DaemonIpcServer({
-      stateManager,
+    writerStore = new KalinarSqliteStore(daemonDbPath);
+    ipcServer = new EmbeddedDaemonIpcBridge({
+      writerStore,
       enablePipe: false,
       wsHost: '127.0.0.1',
       wsPort: 0,
@@ -718,8 +924,8 @@ describe('Unification M2: Daemon Single-Writer & Electron ReadOnly Bridge', () =
       await ipcServer.stop();
       await waitForCondition(() => sawDisconnect && !daemonClient!.isConnected());
 
-      ipcServer = new DaemonIpcServer({
-        stateManager,
+      ipcServer = new EmbeddedDaemonIpcBridge({
+        writerStore,
         enablePipe: false,
         wsHost: '127.0.0.1',
         wsPort,

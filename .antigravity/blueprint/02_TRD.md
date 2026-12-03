@@ -234,3 +234,13 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 * **Daemon Cutover (`kalinar-daemon` -> `sky-forge`):** The legacy `C:\Dev\kalinar-daemon` runtime is superseded by `sky-forge` (`C:\Dev\sky-forge`, Windows service `SkyForgeSwarmDaemon`).
 * **Hexagonal Ports Ownership (`sky-forge`):** `sky-forge` encapsulates all vendor-agnostic execution behind four hexagonal ports: `StateStorePort`, `TaskSourcePort`, `WorkspacePort`, and `CollectorPort`.
 * **Read-Only Control Plane Integration (`Kalinar`):** `Kalinar` reads agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit records, and token/cost analytics from `sky-forge` `StateStorePort` (`SQLITE_OPEN_READONLY` on `data/sky-forge-state.db`), while managing LLM model connections (`Argon`, `Claude`, `Gemini`), command dispatch, and real-time notifications.
+
+
+---
+
+## v2.3.0 Release Sync (Embedded Daemon Alignment & Multi-User Runtime)
+
+- **Embedded Daemon & `TelegramNotifier`:** `electron/daemon/TelegramNotifier.ts` runs inside `KalinarDaemon` with `409` polling backoff (`2000ms -> 30000ms`), Pointer-over-Payload sanitization, and live `daemon:server_push_alert` -> `useKalinarStore.synapticFeedAlerts` (ring buffer cap 50).
+- **Dynamic Workspace & Vault Routing:** `WorkspaceProfileStore` (`userData/workspace-profiles.json`) feeds `VaultIpcRouter` (`resolveVaultRoot`) with `sanitizeWorkspaceFilePath` path-traversal rejection (`[SECURITY_VIOLATION]`).
+- **Opt-In `AppUpdateService`:** `electron/updater/AppUpdateService.ts` performs manual GitHub Releases semver checks with a `3000ms` abort timeout fallback (`UNAVAILABLE_DEV`, `AVAILABLE`, `UP_TO_DATE`, `ERROR`).
+- **Clean v2.2.1 Singularity Viewport:** Scattered background particles removed from the Three.js Singularity scene.

@@ -145,3 +145,12 @@ Unlike conventional chat wrappers or fragmented web dashboards, KALINAR unifies 
 * **Control Plane Sovereignty:** `Kalinar` is strictly the Sovereign Control Plane UI. It does not own headless software-factory orchestration, worktree build lanes, or review-gate state mutations.
 * **Headless Factory Delegation:** Autonomous build execution, Git worktree isolation, Super-Review gating, and audit ledger persistence are delegated to `sky-forge` (`SkyForgeSwarmDaemon`).
 * **Knowledge & Agent Governance:** Canonical ADRs, Obsidian project notes, skills, and the 7 agent hub definitions (`05_AGENTS/`) remain anchored in `second-brain`.
+
+
+---
+
+## v2.3.0 Release Sync (Multi-User Zero-Hardcode, Embedded TelegramNotifier & Clean Singularity)
+
+- **Embedded `TelegramNotifier`:** Built-in `electron/daemon/TelegramNotifier.ts` with Telegram `409 Conflict` exponential backoff (`2000ms -> 30000ms`), strict Pointer-over-Payload formatting (ASCII-only, diff/secret stripping, max 2 `[[wikilinks]]`, 600-char cap), and live `daemon:server_push_alert` forwarding into `[synaptic_feed]`.
+- **Multi-User Zero-Hardcode Profiles & Updates:** `WorkspaceProfileStore` (`userData/workspace-profiles.json`) replaces hardcoded local paths, `VaultIpcRouter` resolves active vault roots dynamically with path-traversal enforcement, and `AppUpdateService` provides opt-in manual GitHub Releases semver checks.
+- **Clean v2.2.1 Singularity Viewport:** Removed scattered background particle noise from the 3D viewport while preserving the central Singularity core and `STANDBY_READY` ground-truth boot.

@@ -441,3 +441,13 @@ export const CortexNoteCacheRecordSchema = z.object({
 ### Persistence & Port Ownership
 * **Single-Writer Factory Ledger (`sky-forge`):** `SkyForgeSwarmDaemon` (`C:\Dev\sky-forge`) is the sole `READWRITE` owner of `StateStorePort` (`data/sky-forge-state.db` in SQLite WAL mode), persisting the Audit Telemetry Ledger, `review_findings` (`R1..Rn`), Git Worktree Build Lane states (`400-line cap`, `WIP-PARTIAL`, `root-cause-hash`, `Draft PR`), and Super-Review Gate outcomes (Over-Engineering non-blocking rule, Adversarial Truth-Check `MIN >= 70`, SHA-pinned Merge Gate).
 * **Read-Only Control Plane Queries (`Kalinar`):** `Kalinar` queries `sky-forge` `StateStorePort` in `READONLY` mode to render agent execution timelines, modified file diffs, QA test reports, GitHub PR/deploy audit logs, and token/cost analytics.
+
+
+---
+
+## v2.3.0 Release Sync (WorkspaceProfileStore JSON Schema & Push Alert Contract)
+
+- **`WorkspaceProfileStore` (`userData/workspace-profiles.json`):** Atomic temp-write + rename persistence validated by `WorkspaceProfilesStateSchema` (`activeProfileId`, `profiles[]` with `id`, `name`, `workspaceRoot`, `vaultRoot`, `updatedAt`).
+- **Dynamic `VaultIpcRouter`:** Resolves `resolveVaultRoot()` per-request against `WorkspaceProfileStore.getActiveVaultRoot()` and blocks traversal payloads (e.g. `../../Windows/win.ini`) before querying `cortex_note_cache`.
+- **Live `DaemonServerPushAlertSchema` & `TelegramNotifier`:** Validates `daemon:server_push_alert` payloads (max 2 `wikilinks`, zero emojis, Pointer-over-Payload <= 600 chars) and persists `409` backoff/delivery telemetry.
+- **Opt-In `AppUpdateService`:** Returns `AppUpdateStatus` (`currentVersion`, `status`, optional `latestVersion`, `releaseUrl`, `error`) with semver comparison and 3000ms timeout fallback.

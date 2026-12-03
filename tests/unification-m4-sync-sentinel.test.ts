@@ -15,7 +15,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import {
   SYNC_SENTINEL_DEFAULT_TTL_MS,
   SyncSentinelLockSchema,
@@ -30,81 +29,8 @@ import {
   isProcessPidAlive,
 } from '../electron/daemon/SyncSentinelGuard.js';
 
-interface DaemonSyncSentinelGuardLike {
-  getMode(): 'WATCHING' | 'SYNC_MUTE_WINDOW';
-  getMetrics(): {
-    mode: 'WATCHING' | 'SYNC_MUTE_WINDOW';
-    suppressedBurstCount: number;
-    deferredCount: number;
-    recoveryCount: number;
-  };
-  checkSentinel(): {
-    status: string;
-    muted: boolean;
-    staleLockRemoved: boolean;
-    reason: string;
-  };
-  dispose(): void;
-}
-
-interface SwarmDaemonLike {
-  getStateManager(): {
-    getDb(): {
-      prepare(sql: string): {
-        all(...args: unknown[]): Array<{ event: string; payload: string }>;
-      };
-    };
-    close(): void;
-  };
-  getSyncSentinelGuard(): DaemonSyncSentinelGuardLike;
-  evaluateSyncSentinel(): {
-    status: string;
-    muted: boolean;
-    staleLockRemoved: boolean;
-    reason: string;
-  };
-  handleWatchedFileEvent(
-    event: 'add' | 'change' | 'unlink',
-    filePath: string,
-    onProcessed?: (ev: 'add' | 'change' | 'unlink', fp: string) => void
-  ): {
-    processed: boolean;
-    mode: 'WATCHING' | 'SYNC_MUTE_WINDOW';
-    evaluation: {
-      status: string;
-      muted: boolean;
-      staleLockRemoved: boolean;
-      reason: string;
-    };
-  };
-  stop(): Promise<void>;
-  close(): void;
-}
-
-const nodeRequire = createRequire(import.meta.url);
-const DAEMON_DIST_PATH = 'C:/Dev/kalinar-daemon/dist/daemon.js';
-const DAEMON_SENTINEL_DIST_PATH = 'C:/Dev/kalinar-daemon/dist/sync-sentinel.js';
 const SECOND_BRAIN_CLI_PATH =
   'C:\\Users\\thiag\\OneDrive\\Documentos\\Developer\\second brain\\scripts\\second-brain-cli.ps1';
-
-function loadDaemonSentinelModules(): {
-  SwarmDaemon: new (config?: Record<string, unknown>) => SwarmDaemonLike;
-  evaluateSyncSentinelLock: typeof evaluateSyncSentinelLock;
-  isProcessPidAlive: typeof isProcessPidAlive;
-} {
-  const daemonMod = nodeRequire(DAEMON_DIST_PATH) as {
-    SwarmDaemon: new (config?: Record<string, unknown>) => SwarmDaemonLike;
-  };
-  const sentinelMod = nodeRequire(DAEMON_SENTINEL_DIST_PATH) as {
-    evaluateSyncSentinelLock: typeof evaluateSyncSentinelLock;
-    isProcessPidAlive: typeof isProcessPidAlive;
-  };
-  return {
-    SwarmDaemon: daemonMod.SwarmDaemon,
-    evaluateSyncSentinelLock: sentinelMod.evaluateSyncSentinelLock,
-    isProcessPidAlive: sentinelMod.isProcessPidAlive,
-  };
-}
 
 function forceCleanupPid(pid: number): void {
   if (!isProcessPidAlive(pid)) return;
@@ -156,7 +82,6 @@ function writeLockFile(
 describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
   const spawnedPids = new Set<number>();
   const activeKalinarDaemons: KalinarDaemon[] = [];
-  const activeSwarmDaemons: SwarmDaemonLike[] = [];
   const activeStores: KalinarSqliteStore[] = [];
   const busUnsubscribers: Array<() => void> = [];
   let tempDir: string;
@@ -187,11 +112,6 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
       await kd.stop();
     }
     activeKalinarDaemons.length = 0;
-
-    for (const sd of activeSwarmDaemons) {
-      await sd.stop();
-    }
-    activeSwarmDaemons.length = 0;
 
     for (const st of activeStores) {
       try {
@@ -306,8 +226,7 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
     expect(burstFlushed).toHaveLength(1);
     expect(sentinelEvents.some((e) => e.status === 'SYNC_MUTE_RELEASED')).toBe(true);
 
-    // Part B: C:\Dev\kalinar-daemon SwarmDaemon + exact 29999ms vs 30000ms boundary
-    const { SwarmDaemon } = loadDaemonSentinelModules();
+    // Part B: Embedded SyncSentinelGuard exact 29999ms vs 30000ms boundary + coalesced flush
     let nowMs = 1_760_000_000_000;
     const daemonLockPath = writeLockFile(wsDaemon, {
       pid: alivePid,
@@ -316,38 +235,35 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
       owner: 'second-brain-cli.ps1',
     });
 
-    const swarmDaemon = new SwarmDaemon({
-      secondBrainPath: wsDaemon,
-      watchPaths: [wsDaemon],
-      dbPath: path.join(tempDir, 'swarm-m1.db'),
-      enableIpcServer: false,
-      syncSentinelPollMs: 5000,
-      syncClock: () => nowMs,
-    });
-    activeSwarmDaemons.push(swarmDaemon);
-
-    const processedFiles: Array<{ event: string; filePath: string }> = [];
-    swarmDaemon.onWatchedFileEvent((ev, fp) => {
-      processedFiles.push({ event: ev, filePath: fp });
+    const flushedEvents: Array<{ event: string; filePath: string }> = [];
+    const embeddedGuard = new SyncSentinelGuard({
+      rootPaths: [wsDaemon],
+      pollIntervalMs: 5000,
+      clock: () => nowMs,
+      isPidAlive: () => true,
+      onFlushDeferredEvent: (ev) => {
+        flushedEvents.push({ event: ev.event, filePath: ev.filePath });
+      },
     });
 
     // At 29999ms (< 30s) with alive PID -> stays muted & suppresses bursts
     nowMs += 29999;
     const noteA = path.join(wsDaemon, '02_PADROES', 'adr.md');
-    const r1 = swarmDaemon.handleWatchedFileEvent('add', noteA);
-    const r2 = swarmDaemon.handleWatchedFileEvent('change', noteA);
-    expect(r1.processed).toBe(false);
-    expect(r2.processed).toBe(false);
+    const r1 = embeddedGuard.shouldProcessOrDefer('add', noteA);
+    const r2 = embeddedGuard.shouldProcessOrDefer('change', noteA);
+    expect(r1.proceed).toBe(false);
+    expect(r2.proceed).toBe(false);
     expect(r2.mode).toBe('SYNC_MUTE_WINDOW');
-    expect(processedFiles).toHaveLength(0);
+    expect(flushedEvents).toHaveLength(0);
     expect(fs.existsSync(daemonLockPath)).toBe(true);
 
     // Clear lock cleanly -> mode transitions to WATCHING and coalesced final event flushes
     fs.unlinkSync(daemonLockPath);
-    const afterClear = swarmDaemon.evaluateSyncSentinel();
+    const afterClear = embeddedGuard.checkSentinel();
     expect(afterClear.muted).toBe(false);
-    await waitForCondition(() => processedFiles.length === 1, 2000, 10);
-    expect(processedFiles[0]).toEqual({ event: 'change', filePath: noteA });
+    await waitForCondition(() => flushedEvents.length === 1, 2000, 10);
+    expect(flushedEvents[0]).toEqual({ event: 'change', filePath: noteA });
+    embeddedGuard.dispose();
   });
 
   it('2. Automatically deletes orphaned lockfile when PowerShell PID is dead, logs recovery, and resumes watching', async () => {
@@ -409,8 +325,7 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
     const telemetry = store.getHistoricalTelemetry(20);
     expect(telemetry.some((row) => row.payload.includes('RECOVERED_PID_DEAD'))).toBe(true);
 
-    // Verify identical dead-PID cleanup in C:\Dev\kalinar-daemon SwarmDaemon
-    const { SwarmDaemon } = loadDaemonSentinelModules();
+    // Verify identical dead-PID cleanup via embedded evaluateSyncSentinelLock
     const daemonLock = writeLockFile(wsDaemon, {
       pid: deadPid,
       timestamp: Date.now(),
@@ -418,27 +333,11 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
       owner: 'second-brain-cli.ps1',
     });
 
-    const swarmDaemon = new SwarmDaemon({
-      secondBrainPath: wsDaemon,
-      watchPaths: [wsDaemon],
-      dbPath: path.join(tempDir, 'dead-pid-swarm.db'),
-      enableIpcServer: false,
-    });
-    activeSwarmDaemons.push(swarmDaemon);
-
-    const res = swarmDaemon.handleWatchedFileEvent('add', path.join(wsDaemon, 'recovered.md'));
-    expect(res.processed).toBe(true);
-    expect(res.mode).toBe('WATCHING');
-    expect(res.evaluation.status).toBe('RECOVERED_PID_DEAD');
-    expect(res.evaluation.staleLockRemoved).toBe(true);
+    const evalRes = evaluateSyncSentinelLock(daemonLock);
+    expect(evalRes.status).toBe('RECOVERED_PID_DEAD');
+    expect(evalRes.muted).toBe(false);
+    expect(evalRes.staleLockRemoved).toBe(true);
     expect(fs.existsSync(daemonLock)).toBe(false);
-
-    const swarmLogs = swarmDaemon
-      .getStateManager()
-      .getDb()
-      .prepare('SELECT event, payload FROM telemetry_logs ORDER BY id DESC')
-      .all();
-    expect(swarmLogs.some((r) => r.event === 'SYNC_SENTINEL_RECOVERY' && r.payload.includes('RECOVERED_PID_DEAD'))).toBe(true);
   });
 
   it('3. Automatically deletes stale lockfile when TTL (> 30000ms) expired even if PID is alive, and recovers invalid/corrupted lockfiles', async () => {
@@ -511,12 +410,11 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
     boundaryGuard.dispose();
 
     // Case C: Corrupted JSON / invalid schema lockfile recovery
-    const { evaluateSyncSentinelLock: daemonEvaluateLock } = loadDaemonSentinelModules();
     const corruptPath = path.join(wsTtl, '.antigravity', '.sync-in-progress');
     fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
     fs.writeFileSync(corruptPath, '{corrupt-json', 'utf-8');
 
-    const corruptEval = daemonEvaluateLock(corruptPath);
+    const corruptEval = evaluateSyncSentinelLock(corruptPath);
     expect(corruptEval.status).toBe('RECOVERED_INVALID_SCHEMA');
     expect(corruptEval.muted).toBe(false);
     expect(corruptEval.staleLockRemoved).toBe(true);
@@ -584,10 +482,11 @@ describe('Unification M4: PID-Verified Sync Sentinel Lockfile', () => {
   it('5. Enforces strict zero-emoji governance across all M4 deliverables', () => {
     const targetFiles = [
       SECOND_BRAIN_CLI_PATH,
-      'C:/Dev/kalinar-daemon/src/sync-sentinel.ts',
-      'C:/Dev/kalinar-daemon/src/daemon.ts',
       path.resolve(process.cwd(), 'electron/daemon/SyncSentinelGuard.ts'),
       path.resolve(process.cwd(), 'electron/daemon/KalinarDaemon.ts'),
+      path.resolve(process.cwd(), 'electron/daemon/DaemonClient.ts'),
+      path.resolve(process.cwd(), 'electron/daemon/ProcessController.ts'),
+      path.resolve(process.cwd(), 'electron/daemon/VaultIpcRouter.ts'),
       path.resolve(process.cwd(), 'src/types/kalinar.ts'),
       path.resolve(process.cwd(), 'tests/unification-m4-sync-sentinel.test.ts'),
     ];

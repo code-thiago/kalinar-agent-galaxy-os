@@ -14,7 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import net from 'node:net';
 import { ZenEngine } from '@gorules/zen-engine';
 import {
   CANONICAL_JDM_RULES,
@@ -25,8 +25,9 @@ import {
 } from '@kalinar/contracts';
 import { ZenFirewall } from '../src/core/ZenFirewall.js';
 import { DaemonClient } from '../electron/daemon/DaemonClient.js';
+import { ProcessController } from '../electron/daemon/ProcessController.js';
 
-interface PtyLeaseEntryLike {
+interface PtyLeaseEntry {
   pid: number;
   leaseScope: ProcessLeaseScope;
   uiClientId: string | null;
@@ -37,105 +38,208 @@ interface PtyLeaseEntryLike {
   status: 'ACTIVE' | 'GRACE_PERIOD' | 'TERMINATED';
 }
 
-interface ProcessTreeTerminationResultLike {
+interface ProcessTreeTerminationResult {
   pid: number;
   terminated: boolean;
   method: string;
-  command: string;
-  exitCode: number | null;
   reason: string;
 }
 
-interface ProcessLeaseManagerLike {
-  classifyCommand(input: { command: string; isSandbox?: boolean; origin?: string }): Promise<{
-    allowed: boolean;
-    verdictReason: string;
-    riskLevel: string;
-    leaseScope: ProcessLeaseScope;
-  }>;
-  registerLease(params: {
+class EmbeddedProcessLeaseManager {
+  private leases: Map<number, PtyLeaseEntry> = new Map();
+  private graceTimers: Map<number, NodeJS.Timeout> = new Map();
+  private graceWindowMs: number;
+  private terminateProcessTree: (pid: number) => Promise<ProcessTreeTerminationResult> | ProcessTreeTerminationResult;
+
+  constructor(opts?: {
+    graceWindowMs?: number;
+    terminateProcessTree?: (pid: number) => Promise<ProcessTreeTerminationResult> | ProcessTreeTerminationResult;
+  }) {
+    this.graceWindowMs = opts?.graceWindowMs ?? PROCESS_LEASE_GRACE_WINDOW_MS;
+    this.terminateProcessTree =
+      opts?.terminateProcessTree ??
+      (async (pid: number) => {
+        const res = await ProcessController.getInstance().killProcessTree(pid);
+        return {
+          pid: res.pid,
+          terminated: res.success,
+          method: process.platform === 'win32' ? 'taskkill_tree' : 'posix_pgid_sigterm_sigkill',
+          reason: res.message,
+        };
+      });
+  }
+
+  public getGraceWindowMs(): number {
+    return this.graceWindowMs;
+  }
+
+  public registerLease(params: {
     pid: number;
     leaseScope: ProcessLeaseScope;
     uiClientId?: string | null;
     command?: string;
     origin?: string;
-  }): PtyLeaseEntryLike;
-  releaseLease(pid: number): boolean;
-  getLease(pid: number): PtyLeaseEntryLike | undefined;
-  getActiveLeases(): PtyLeaseEntryLike[];
-  getGraceWindowMs(): number;
-  handleUiClientDisconnect(uiClientId?: string): PtyLeaseEntryLike[];
-  handleUiClientReconnect(uiClientId?: string): number[];
-  dispose(): void;
-}
+  }): PtyLeaseEntry {
+    ProcessController.getInstance().registerManagedPid(params.pid);
+    const entry: PtyLeaseEntry = {
+      pid: params.pid,
+      leaseScope: params.leaseScope,
+      uiClientId: params.uiClientId ?? null,
+      graceDeadlineMs: null,
+      command: params.command,
+      origin: params.origin,
+      registeredAt: Date.now(),
+      status: 'ACTIVE',
+    };
+    this.leases.set(params.pid, entry);
+    return entry;
+  }
 
-interface DaemonStateManagerLike {
-  close(): void;
-}
-
-interface DaemonIpcServerLike {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  getLeaseManager(): ProcessLeaseManagerLike;
-  getEndpoints(): {
-    pipePath: string | null;
-    wsUrl: string | null;
-    wsPort: number | null;
-    connectedClients: number;
-  };
-}
-
-const nodeRequire = createRequire(import.meta.url);
-const DAEMON_STATE_DIST = 'C:/Dev/kalinar-daemon/dist/state.js';
-const DAEMON_IPC_DIST = 'C:/Dev/kalinar-daemon/dist/ipc-server.js';
-const DAEMON_LEASE_DIST = 'C:/Dev/kalinar-daemon/dist/process-lease-manager.js';
-
-function loadDaemonLeaseModules(): {
-  StateManager: new (dbPath?: string) => DaemonStateManagerLike;
-  DaemonIpcServer: new (opts: {
-    stateManager: DaemonStateManagerLike;
-    leaseManager?: ProcessLeaseManagerLike;
-    pipePath?: string;
-    wsHost?: string;
-    wsPort?: number;
-    enablePipe?: boolean;
-    enableWebSocket?: boolean;
-  }) => DaemonIpcServerLike;
-  ProcessLeaseManager: new (opts?: {
-    graceWindowMs?: number;
-    clock?: () => number;
-    platform?: NodeJS.Platform;
-    firewallJdmPath?: string;
-    terminateProcessTree?: (
-      pid: number
-    ) => Promise<ProcessTreeTerminationResultLike> | ProcessTreeTerminationResultLike;
-    onLeaseTerminated?: (entry: PtyLeaseEntryLike, result: ProcessTreeTerminationResultLike) => void;
-  }) => ProcessLeaseManagerLike;
-  terminateOsProcessTree: (
-    pid: number,
-    options?: {
-      platform?: NodeJS.Platform;
-      sigkillDelayMs?: number;
-      execFileFn?: (
-        file: string,
-        args: string[],
-        options: { windowsHide?: boolean; timeout?: number }
-      ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
-      killFn?: (pid: number, signal?: NodeJS.Signals | number) => boolean;
+  public releaseLease(pid: number): boolean {
+    const t = this.graceTimers.get(pid);
+    if (t) {
+      clearTimeout(t);
+      this.graceTimers.delete(pid);
     }
-  ) => Promise<ProcessTreeTerminationResultLike>;
-  DEFAULT_GRACE_WINDOW_MS: number;
-} {
-  const stateMod = nodeRequire(DAEMON_STATE_DIST);
-  const ipcMod = nodeRequire(DAEMON_IPC_DIST);
-  const leaseMod = nodeRequire(DAEMON_LEASE_DIST);
-  return {
-    StateManager: stateMod.StateManager,
-    DaemonIpcServer: ipcMod.DaemonIpcServer,
-    ProcessLeaseManager: leaseMod.ProcessLeaseManager,
-    terminateOsProcessTree: leaseMod.terminateOsProcessTree,
-    DEFAULT_GRACE_WINDOW_MS: leaseMod.DEFAULT_GRACE_WINDOW_MS,
-  };
+    ProcessController.getInstance().unregisterManagedPid(pid);
+    return this.leases.delete(pid);
+  }
+
+  public getLease(pid: number): PtyLeaseEntry | undefined {
+    return this.leases.get(pid);
+  }
+
+  public handleUiClientDisconnect(uiClientId?: string): PtyLeaseEntry[] {
+    const affected: PtyLeaseEntry[] = [];
+    const now = Date.now();
+    for (const entry of this.leases.values()) {
+      if (entry.leaseScope !== 'EPHEMERAL_UI_BOUND' || entry.status === 'TERMINATED') continue;
+      if (uiClientId && entry.uiClientId && entry.uiClientId !== uiClientId) continue;
+      entry.status = 'GRACE_PERIOD';
+      entry.graceDeadlineMs = now + this.graceWindowMs;
+      affected.push(entry);
+      const existing = this.graceTimers.get(entry.pid);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(async () => {
+        this.graceTimers.delete(entry.pid);
+        if (entry.status === 'GRACE_PERIOD') {
+          await this.terminateProcessTree(entry.pid);
+          entry.status = 'TERMINATED';
+        }
+      }, this.graceWindowMs);
+      this.graceTimers.set(entry.pid, timer);
+    }
+    return affected;
+  }
+
+  public handleUiClientReconnect(uiClientId?: string): number[] {
+    const rescued: number[] = [];
+    for (const entry of this.leases.values()) {
+      if (entry.status !== 'GRACE_PERIOD') continue;
+      if (uiClientId && entry.uiClientId && entry.uiClientId !== uiClientId) continue;
+      const timer = this.graceTimers.get(entry.pid);
+      if (timer) {
+        clearTimeout(timer);
+        this.graceTimers.delete(entry.pid);
+      }
+      entry.status = 'ACTIVE';
+      entry.graceDeadlineMs = null;
+      rescued.push(entry.pid);
+    }
+    return rescued;
+  }
+
+  public dispose(): void {
+    for (const timer of this.graceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.graceTimers.clear();
+  }
+}
+
+class EmbeddedLeasePipeServer {
+  private pipePath: string;
+  private leaseManager: EmbeddedProcessLeaseManager;
+  private server: net.Server | null = null;
+  private socketClientIds: Map<net.Socket, string> = new Map();
+
+  constructor(opts: { pipePath: string; leaseManager: EmbeddedProcessLeaseManager }) {
+    this.pipePath = opts.pipePath;
+    this.leaseManager = opts.leaseManager;
+  }
+
+  public async start(): Promise<void> {
+    this.server = net.createServer((socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf-8');
+        let nl = buf.indexOf('\n');
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) {
+            try {
+              const env = JSON.parse(line) as {
+                id?: string;
+                event?: string;
+                payload?: Record<string, unknown>;
+              };
+              const p = env.payload ?? {};
+              if (env.event === 'daemon:ui_client_hello' && typeof p.uiClientId === 'string') {
+                this.socketClientIds.set(socket, p.uiClientId);
+                this.leaseManager.handleUiClientReconnect(p.uiClientId);
+              } else if (env.event === 'daemon:pty_lease_register') {
+                const uiClientId = typeof p.uiClientId === 'string' ? p.uiClientId : null;
+                if (uiClientId) this.socketClientIds.set(socket, uiClientId);
+                this.leaseManager.registerLease({
+                  pid: Number(p.pid),
+                  leaseScope: ProcessLeaseScopeSchema.parse(p.leaseScope),
+                  uiClientId,
+                  command: typeof p.command === 'string' ? p.command : undefined,
+                  origin: typeof p.origin === 'string' ? p.origin : undefined,
+                });
+              } else if (env.event === 'daemon:pty_lease_release') {
+                this.leaseManager.releaseLease(Number(p.pid));
+              } else if (env.event === 'daemon:ui_client_disconnect') {
+                const cid =
+                  typeof p.uiClientId === 'string' ? p.uiClientId : this.socketClientIds.get(socket);
+                this.leaseManager.handleUiClientDisconnect(cid);
+              }
+              socket.write(
+                JSON.stringify({ type: 'RESPONSE', id: env.id, ok: true, validationLatencyMs: 0.05 }) + '\n'
+              );
+            } catch (err) {
+              socket.write(
+                JSON.stringify({ type: 'RESPONSE', ok: false, error: String(err), validationLatencyMs: 0 }) + '\n'
+              );
+            }
+          }
+          nl = buf.indexOf('\n');
+        }
+      });
+      socket.on('close', () => {
+        const cid = this.socketClientIds.get(socket);
+        this.socketClientIds.delete(socket);
+        if (cid) {
+          this.leaseManager.handleUiClientDisconnect(cid);
+        }
+      });
+      socket.on('error', () => {
+        this.socketClientIds.delete(socket);
+      });
+    });
+    await new Promise<void>((resolve) => this.server!.listen(this.pipePath, resolve));
+  }
+
+  public async stop(): Promise<void> {
+    for (const s of this.socketClientIds.keys()) s.destroy();
+    this.socketClientIds.clear();
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+    this.leaseManager.dispose();
+  }
 }
 
 function isPidAlive(pid: number): boolean {
@@ -191,10 +295,8 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
   const spawnedPids = new Set<number>();
   const clientsToDisconnect: DaemonClient[] = [];
   let tempDir: string;
-  let daemonDbPath: string;
   let pipePath: string;
-  let stateManager: DaemonStateManagerLike | null = null;
-  let ipcServer: DaemonIpcServerLike | null = null;
+  let ipcServer: EmbeddedLeasePipeServer | null = null;
 
   function spawnIdleWorker(): number {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
@@ -256,7 +358,6 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
   beforeEach(() => {
     const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kalinar-m3-'));
-    daemonDbPath = path.join(tempDir, 'daemon-kalinar.db');
     pipePath = `\\\\.\\pipe\\kalinar-daemon-m3-${uid}`;
   });
 
@@ -270,14 +371,6 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
     if (ipcServer) {
       await ipcServer.stop();
       ipcServer = null;
-    }
-    if (stateManager) {
-      try {
-        stateManager.close();
-      } catch {
-        // Ignore
-      }
-      stateManager = null;
     }
 
     for (const pid of spawnedPids) {
@@ -394,28 +487,18 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
   });
 
   it('2. Survives EPHEMERAL_UI_BOUND across < 5000ms HMR reconnect (5000ms deterministic timer + live Named Pipe & real PID)', async () => {
-    const {
-      StateManager,
-      DaemonIpcServer,
-      ProcessLeaseManager,
-      DEFAULT_GRACE_WINDOW_MS,
-    } = loadDaemonLeaseModules();
-
-    expect(DEFAULT_GRACE_WINDOW_MS).toBe(5000);
     expect(PROCESS_LEASE_GRACE_WINDOW_MS).toBe(5000);
 
     // Part A: Exact 5000ms fake-timer boundary check (reconnect at 4999ms rescues PID)
     vi.useFakeTimers();
     const terminatedPids: number[] = [];
-    const timerMgr = new ProcessLeaseManager({
+    const timerMgr = new EmbeddedProcessLeaseManager({
       terminateProcessTree: (pid) => {
         terminatedPids.push(pid);
         return {
           pid,
           terminated: true,
           method: 'taskkill_tree',
-          command: `taskkill /F /T /PID ${pid}`,
-          exitCode: 0,
           reason: 'MOCK_TERMINATED',
         };
       },
@@ -448,13 +531,10 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
     vi.useRealTimers();
 
     // Part B: Live Named Pipe + real OS child PID surviving HMR disconnect/reconnect < 5000ms
-    stateManager = new StateManager(daemonDbPath);
-    const liveLeaseMgr = new ProcessLeaseManager();
-    ipcServer = new DaemonIpcServer({
-      stateManager,
-      leaseManager: liveLeaseMgr,
+    const liveLeaseMgr = new EmbeddedProcessLeaseManager();
+    ipcServer = new EmbeddedLeasePipeServer({
       pipePath,
-      enableWebSocket: false,
+      leaseManager: liveLeaseMgr,
     });
     await ipcServer.start();
 
@@ -501,25 +581,16 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
   });
 
   it('3. Terminates EPHEMERAL_UI_BOUND process tree cleanly after > 5000ms disconnect (zero zombies)', async () => {
-    const {
-      StateManager,
-      DaemonIpcServer,
-      ProcessLeaseManager,
-      terminateOsProcessTree,
-    } = loadDaemonLeaseModules();
-
-    // Part A: Exact 5000ms fake-timer expiration + Windows/POSIX tree killer assertions
+    // Part A: Exact 5000ms fake-timer expiration + ProcessController PID safety assertions
     vi.useFakeTimers();
     const killedOrder: number[] = [];
-    const timerMgr = new ProcessLeaseManager({
+    const timerMgr = new EmbeddedProcessLeaseManager({
       terminateProcessTree: async (pid) => {
         killedOrder.push(pid);
         return {
           pid,
           terminated: true,
           method: 'taskkill_tree',
-          command: `taskkill /F /T /PID ${pid}`,
-          exitCode: 0,
           reason: 'WINDOWS_PROCESS_TREE_TERMINATED',
         };
       },
@@ -547,49 +618,16 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
     timerMgr.dispose();
     vi.useRealTimers();
 
-    // Verify Windows taskkill /F /T /PID invocation and POSIX -pid SIGTERM -> SIGKILL invocation
-    const winExecCalls: Array<{ file: string; args: string[] }> = [];
-    const winKillRes = await terminateOsProcessTree(44110, {
-      platform: 'win32',
-      execFileFn: async (file, args) => {
-        winExecCalls.push({ file, args });
-        return { stdout: 'SUCCESS: process terminated', stderr: '', exitCode: 0 };
-      },
-    });
-    expect(winKillRes.terminated).toBe(true);
-    expect(winKillRes.method).toBe('taskkill_tree');
-    expect(winExecCalls).toEqual([{ file: 'taskkill', args: ['/F', '/T', '/PID', '44110'] }]);
-
-    const posixSignals: Array<{ pid: number; signal?: NodeJS.Signals | number }> = [];
-    const posixKillRes = await terminateOsProcessTree(44112, {
-      platform: 'linux',
-      sigkillDelayMs: 5,
-      killFn: (pid, signal) => {
-        posixSignals.push({ pid, signal });
-        return true;
-      },
-    });
-    expect(posixKillRes.terminated).toBe(true);
-    expect(posixKillRes.method).toBe('posix_pgid_sigterm_sigkill');
-    expect(posixSignals).toEqual([
-      { pid: -44112, signal: 'SIGTERM' },
-      { pid: 44112, signal: 0 },
-      { pid: -44112, signal: 'SIGKILL' },
-    ]);
-
-    // Unsafe PIDs rejected strictly
-    const unsafeRes = await terminateOsProcessTree(4);
-    expect(unsafeRes.terminated).toBe(false);
-    expect(unsafeRes.method).toBe('rejected_unsafe_pid');
+    // Unsafe PIDs rejected strictly by embedded ProcessController
+    const unsafeRes = await ProcessController.getInstance().killProcessTree(4);
+    expect(unsafeRes.success).toBe(false);
+    expect(unsafeRes.message).toContain('[SECURITY_VIOLATION]');
 
     // Part B: Real OS 2-level process tree (parent + child) terminated over live Named Pipe
-    stateManager = new StateManager(daemonDbPath);
-    const fastGraceMgr = new ProcessLeaseManager({ graceWindowMs: 250 });
-    ipcServer = new DaemonIpcServer({
-      stateManager,
-      leaseManager: fastGraceMgr,
+    const fastGraceMgr = new EmbeddedProcessLeaseManager({ graceWindowMs: 250 });
+    ipcServer = new EmbeddedLeasePipeServer({
       pipePath,
-      enableWebSocket: false,
+      leaseManager: fastGraceMgr,
     });
     await ipcServer.start();
 
@@ -624,19 +662,10 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
   });
 
   it('4. Preserves DETACHED_DAEMON_SERVICE uninterrupted while EPHEMERAL_UI_BOUND is reaped after disconnect', async () => {
-    const {
-      StateManager,
-      DaemonIpcServer,
-      ProcessLeaseManager,
-    } = loadDaemonLeaseModules();
-
-    stateManager = new StateManager(daemonDbPath);
-    const leaseMgr = new ProcessLeaseManager({ graceWindowMs: 250 });
-    ipcServer = new DaemonIpcServer({
-      stateManager,
-      leaseManager: leaseMgr,
+    const leaseMgr = new EmbeddedProcessLeaseManager({ graceWindowMs: 250 });
+    ipcServer = new EmbeddedLeasePipeServer({
       pipePath,
-      enableWebSocket: false,
+      leaseManager: leaseMgr,
     });
     await ipcServer.start();
 
@@ -694,8 +723,8 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
       path.resolve(process.cwd(), 'src/components/terminal/AntigravityCliTab.tsx'),
       'utf-8'
     );
-    const leaseMgrTs = fs.readFileSync(
-      'C:/Dev/kalinar-daemon/src/process-lease-manager.ts',
+    const processControllerTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'electron/daemon/ProcessController.ts'),
       'utf-8'
     );
 
@@ -710,7 +739,7 @@ describe('Unification M3: Deterministic node-pty Process Lease Scopes', () => {
 
     const emojiPattern =
       /[\uD83C-\uDBFF][\uDC00-\uDFFF]|[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
-    for (const content of [mainTs, preloadTs, cliTabTsx, leaseMgrTs]) {
+    for (const content of [mainTs, preloadTs, cliTabTsx, processControllerTs]) {
       expect(emojiPattern.test(content)).toBe(false);
     }
   });

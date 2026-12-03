@@ -163,3 +163,12 @@ All KALINAR UI primitives follow React 19 direct ref/prop composition (zero `Rea
 - **Superfícies:** `#000000` (Pure Void) e `#07080A` (Solid Obsidian) com bordas `1px solid #1F232E` e remoção de `mix-blend-mode: plus-lighter` do Inspetor Direito para contraste WCAG AAA contínuo.
 - **Safe-Area Windows:** `padding-top: 40px` no Inspetor Direito (`vision-b-right-inspector`) e `top: 40px` na pílula central para clearance dos controles nativos `_ □ ×` (32px).
 - **Zero Emojis:** Tags ASCII exclusivas (`[TROCAR MODELO]`, `[INJETAR NOTA RAG]`, `[REVISAR DIFF]`, `[APROVAR]`, `[REVERTER]`, `[ONLINE]`, `[OFFLINE]`).
+
+
+---
+
+## v2.3.0 Release Sync (Clean v2.2.1 Singularity Viewport & Synaptic Feed HUD)
+
+- **Clean v2.2.1 Singularity Viewport:** Scattered background particles are removed so the central Singularity core renders with zero visual noise during `STANDBY_READY` and active execution.
+- **Live `[synaptic_feed]` Presentation:** Displays `useKalinarStore.synapticFeedAlerts` (ring buffer cap 50) using strict ASCII Pointer-over-Payload badges, max 2 `[[wikilinks]]`, and zero emojis.
+- **Multi-User & Update Controls:** Workspace profile switcher (`WorkspaceProfileStore`) and opt-in update status badge (`AppUpdateService`) integrate into the Vision B inspector without altering core `--ds-*` tokens.

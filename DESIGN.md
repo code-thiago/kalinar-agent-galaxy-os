@@ -95,3 +95,12 @@ All system statuses are rendered exclusively via standardized ASCII badges (100%
 - **Multi-User LLM Auto-Discovery & safeStorage BYOK Vault:** Zero-secret-leakage discovery across Ollama (`127.0.0.1:11434/api/tags`), LM Studio (`127.0.0.1:1234/v1/models`), OS PATH CLIs (`claude`, `gemini`, `gh`, `antigravity`), ENV flags, and DPAPI/safeStorage encrypted `userData/llm-vault.enc` (`LlmOnboardingModal`, `LlmProvidersPanel`).
 - **Ground-Truth STANDBY_READY:** Purged synthetic telemetry; store hydrates strictly from real SQLite READONLY shadow cache and `05_AGENTS/@agent-*.md`.
 - **Vision B 3-Zone Deterministic Workspace:** Zero-collision layout (`vision-b-left-sidebar`, `vision-b-center-viewport`, `vision-b-right-inspector` with `paddingTop: 40px` clearing the 32px Windows titleBarOverlay), `SidebarMiniCli` hybrid PTY/FIFO router, and 1-click sovereign controls (`[ TROCAR MODELO ]`, `[ INJETAR NOTA RAG ]`, `[ REVISAR DIFF ]`, `[ APROVAR ]`, `[ REVERTER ]`) plus real Markdown reader (`kalinar:read_second_brain_note` with `PATH_TRAVERSAL_BLOCKED`).
+
+
+---
+
+## v2.3.0 Release Sync (Clean Singularity, Embedded TelegramNotifier & Multi-User Profiles)
+
+- **Clean v2.2.1 Singularity Viewport:** Purged scattered background particles from the 3D viewport so only the central Singularity core renders cleanly on `STANDBY_READY` boot (0 active agents, 0 fake telemetry).
+- **Embedded `TelegramNotifier` & `[synaptic_feed]`:** `TelegramNotifier` (`409` Conflict exponential backoff `2000ms -> 30000ms` + Pointer-over-Payload ASCII formatting) streams `daemon:server_push_alert` into `useKalinarStore.synapticFeedAlerts` (ring buffer cap 50, max 2 wikilinks, zero emojis).
+- **Multi-User Zero-Hardcode & Opt-In Updates:** `WorkspaceProfileStore` (`userData/workspace-profiles.json`), dynamic `VaultIpcRouter` (`resolveVaultRoot` + path traversal blocking), and opt-in `AppUpdateService` (manual GitHub Releases semver check with timeout fallback).
